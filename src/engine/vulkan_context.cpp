@@ -59,7 +59,10 @@ bool VulkanContext::createInstance(bool validation, std::string* err) {
   app.pApplicationName = "NITRO KART";
   app.applicationVersion = VK_MAKE_VERSION(1, 0, 0);
   app.pEngineName = "nk";
-  app.apiVersion = VK_API_VERSION_1_0;
+  // Shaders are compiled --target-env vulkan1.2 (SPIR-V 1.5), which requires
+  // the instance to declare Vulkan >= 1.2. We only use 1.0-core features,
+  // so declaring 1.2 is safe and makes the SPIR-V version legal.
+  app.apiVersion = VK_API_VERSION_1_2;
 
   uint32_t extCount = 0;
   const char* const* extNames = SDL_Vulkan_GetInstanceExtensions(&extCount);
@@ -136,6 +139,8 @@ bool VulkanContext::pickPhysicalDevice(std::string* err) {
 
     VkPhysicalDeviceProperties props{};
     vkGetPhysicalDeviceProperties(d, &props);
+    // SPIR-V 1.5 shader modules require a Vulkan >= 1.2 device.
+    if (props.apiVersion < VK_API_VERSION_1_2) continue;
 
     // score: discrete > integrated > other; also prefer having a present family
     float score = 0;
@@ -548,6 +553,9 @@ bool VulkanContext::createSync() {
   sc.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO;
   VkFenceCreateInfo fc{};
   fc.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
+  // Pre-signal the in-flight fences: on the first frames (before any submit
+  // has reused them) the fence wait must not block on a never-signaled fence.
+  fc.flags = VK_FENCE_CREATE_SIGNALED_BIT;
   for (uint32_t i = 0; i < kMaxFramesInFlight; i++) {
     if (vkCreateSemaphore(device_, &sc, nullptr, &imageAvailableSem_[i]) != VK_SUCCESS) return false;
     if (vkCreateSemaphore(device_, &sc, nullptr, &renderFinishedSem_[i]) != VK_SUCCESS) return false;
@@ -563,9 +571,13 @@ bool VulkanContext::createTransferResources() {
   ci.flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
   if (vkCreateCommandPool(device_, &ci, nullptr, &transferPool_) != VK_SUCCESS) return false;
 
-  // main command pool
+  // one command pool per frame-in-flight slot: resetting pool[f] can never
+  // invalidate the *other* slot's in-flight command buffer (a shared pool
+  // would, which is illegal — VUID-vkResetCommandPool-commandPool-00040).
   ci.flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
-  if (vkCreateCommandPool(device_, &ci, nullptr, &cmdPool_) != VK_SUCCESS) return false;
+  for (uint32_t i = 0; i < kMaxFramesInFlight; i++) {
+    if (vkCreateCommandPool(device_, &ci, nullptr, &cmdPools_[i]) != VK_SUCCESS) return false;
+  }
   return true;
 }
 
@@ -814,11 +826,20 @@ bool VulkanContext::beginFrame(uint32_t* imageIndexOut) {
   uint32_t f = currentFrame_;
   VkResult wr = vkWaitForFences(device_, 1, &inFlightFences_[f], VK_TRUE, UINT64_MAX);
   if (wr != VK_SUCCESS) return false;
+  // The fence is signaled now; reset it so the upcoming submit can signal it
+  // again (submitting with an already-signaled fence is illegal).
+  vkResetFences(device_, 1, &inFlightFences_[f]);
 
-  vkResetCommandPool(device_, cmdPool_, 0);
+  // Make sure the previous present(s) have completed before we re-signal the
+  // render-finished semaphores. Without this, submit() can signal a semaphore
+  // the swapchain is still using (VUID-VkQueueSubmit-pSignalSemaphores-00067).
+  // With FIFO presentation this doubles as a vsync-style throttle.
+  vkQueueWaitIdle(presentQ_);
+
+  vkResetCommandPool(device_, cmdPools_[f], 0);
   VkCommandBufferAllocateInfo ca{};
   ca.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
-  ca.commandPool = cmdPool_;
+  ca.commandPool = cmdPools_[f];
   ca.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
   ca.commandBufferCount = 1;
   if (vkAllocateCommandBuffers(device_, &ca, &cmdBuffs_[f]) != VK_SUCCESS) return false;
@@ -874,6 +895,10 @@ bool VulkanContext::beginFrame(uint32_t* imageIndexOut) {
 }
 
 void VulkanContext::endFrame(uint32_t frame) {
+  // End the render pass begun in beginFrame. This also applies the color
+  // attachment's finalLayout (PRESENT_SRC_KHR), which vkQueuePresentKHR
+  // requires, and makes vkEndCommandBuffer legal.
+  vkCmdEndRenderPass(cmdBuffs_[frame]);
   vkEndCommandBuffer(cmdBuffs_[frame]);
 
   VkPipelineStageFlags waitStage = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
@@ -925,9 +950,9 @@ void VulkanContext::shutdown() {
     vkDestroySemaphore(device_, imageAvailableSem_[i], nullptr);
     vkDestroySemaphore(device_, renderFinishedSem_[i], nullptr);
   }
-  for (auto v : swapchainViews_) vkDestroyImageView(device_, v, nullptr);
-  swapchainViews_.clear();
-  if (swapchain_ != VK_NULL_HANDLE) vkDestroySwapchainKHR(device_, swapchain_, nullptr);
+  // destroySwapchain() also destroys the framebuffers (which reference the
+  // swapchain images) and the swapchain views.
+  destroySwapchain();
   destroyDepth();
   if (renderPass_ != VK_NULL_HANDLE) vkDestroyRenderPass(device_, renderPass_, nullptr);
   if (descriptorPool_ != VK_NULL_HANDLE) vkDestroyDescriptorPool(device_, descriptorPool_, nullptr);
@@ -941,7 +966,9 @@ void VulkanContext::shutdown() {
     if (uboBuffers_[i] != VK_NULL_HANDLE) vkDestroyBuffer(device_, uboBuffers_[i], nullptr);
     if (uboMem_[i] != VK_NULL_HANDLE) vkFreeMemory(device_, uboMem_[i], nullptr);
   }
-  if (cmdPool_ != VK_NULL_HANDLE) vkDestroyCommandPool(device_, cmdPool_, nullptr);
+  for (uint32_t i = 0; i < kMaxFramesInFlight; i++) {
+    if (cmdPools_[i] != VK_NULL_HANDLE) vkDestroyCommandPool(device_, cmdPools_[i], nullptr);
+  }
   if (transferPool_ != VK_NULL_HANDLE) vkDestroyCommandPool(device_, transferPool_, nullptr);
   if (device_ != VK_NULL_HANDLE) vkDestroyDevice(device_, nullptr);
   if (surface_ != VK_NULL_HANDLE) vkDestroySurfaceKHR(instance_, surface_, nullptr);

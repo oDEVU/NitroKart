@@ -34,6 +34,8 @@ bool Game::init(SDL_Window* window, uint32_t w, uint32_t h,
   opts_ = opts;
 
   if (!renderer_.init(window_, width_, height_, opts_.validate, err)) return false;
+  std::printf("[game] renderer init OK\n");
+  fflush(stdout);
 
   race_.init(opts_.seed);
   worldMesh_ = renderer_.createMesh(race_.track.worldVerts);
@@ -67,6 +69,8 @@ void Game::run(float maxSeconds) {
   auto frameStart = Clock::now();
   auto last = frameStart;
   const auto budget = std::chrono::milliseconds(16); // ~60 fps
+  std::printf("[game] frame loop start\n");
+  fflush(stdout);
 
   while (!quit_) {
     auto now = Clock::now();
@@ -80,11 +84,22 @@ void Game::run(float maxSeconds) {
 
     if (state_ == kRacing) race_.step(dt);
     if (state_ == kMenu) menuT_ += dt;
+    // --auto smoke runs: show the menu briefly, then race automatically.
+    if (opts_.autoDrive && state_ == kMenu && menuT_ > 1.0f) startRace();
     postStep();
     if (state_ == kRacing && race_.isFinished()) state_ = kResults;
 
-    renderScene();
-    renderHUD();
+    renderScene(); // includes HUD (built + drawn inside the render pass)
+
+    // Lightweight FPS readout (once per second) — perf evidence + debug aid.
+    frameCount_++;
+    fpsAccum_ += dt;
+    if (fpsAccum_ >= 1.0f) {
+      std::printf("[game] %.1f fps\n", frameCount_ / fpsAccum_);
+      fflush(stdout);
+      frameCount_ = 0;
+      fpsAccum_ -= 1.0f;
+    }
 
     if (maxSeconds > 0.f && totalTime_ >= maxSeconds) break;
 
@@ -223,6 +238,7 @@ void Game::updateCamera(float dt) {
 // --------------------------------------------------------------------------
 
 void Game::renderScene() {
+  buildHud(); // build HUD quads (CPU) so they can be drawn inside the pass
   SceneUBO ubo{};
   float aspect = height_ > 0 ? float(width_) / float(height_) : 1.f;
   ubo.viewProj = Mat4::perspective(kFovY, aspect, 0.5f, 900.f) *
@@ -257,6 +273,8 @@ void Game::renderScene() {
     renderer_.drawMesh(kartMesh_[i], model, Vec4{1, 1, 1, 1});
   }
 
+  // HUD must be drawn inside the render pass, before endFrame.
+  renderer_.drawHud(hud_.quads);
   renderer_.endFrame(renderer_.currentFrame(), imageIndex);
 }
 
@@ -323,7 +341,7 @@ void Game::postStep() {
 // HUD
 // --------------------------------------------------------------------------
 
-void Game::renderHUD() {
+void Game::buildHud() {
   hud_.begin(int(width_), int(height_));
   const Vec4 white{1, 1, 1, 1};
   const Vec4 gold{0.95f, 0.80f, 0.30f, 1};
@@ -433,8 +451,6 @@ void Game::renderHUD() {
 
   // Minimap in every in-race state.
   if (state_ != kMenu) renderMinimap(hud_);
-
-  renderer_.drawHud(hud_.quads);
 }
 
 void Game::renderMinimap(HudBatcher& hud) {

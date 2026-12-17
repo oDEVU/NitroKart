@@ -154,7 +154,7 @@ private:
   VkSampler fontSampler_ = VK_NULL_HANDLE;
 
   // Per-frame command buffers + sync
-  VkCommandPool cmdPool_ = VK_NULL_HANDLE;
+  VkCommandPool cmdPools_[kMaxFramesInFlight] = {}; // one pool per frame-in-flight slot
   VkCommandPool transferPool_ = VK_NULL_HANDLE;
   VkCommandBuffer cmdBuffs_[kMaxFramesInFlight] = {};
   VkFence inFlightFences_[kMaxFramesInFlight] = {};

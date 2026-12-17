@@ -305,9 +305,8 @@ void Renderer::drawSky() {
   VkDescriptorSet set = ctx_.sceneDescriptorSet(frame_);
   vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, sceneLayout_, 0, 1,
                           &set, 0, nullptr);
-  VkBuffer nullBuf = VK_NULL_HANDLE;
-  VkDeviceSize zero = 0;
-  vkCmdBindVertexBuffers(cb, 0, 1, &nullBuf, &zero);
+  // Sky is a vertexless fullscreen triangle (gl_VertexIndex); the sky
+  // pipeline has no vertex inputs, so no vertex buffer is bound.
   vkCmdDraw(cb, 3, 1, 0, 0);
 }
 

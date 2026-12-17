@@ -34,7 +34,7 @@ private:
   void updateInput();
   void updateCamera(float dt);
   void renderScene();
-  void renderHUD();
+  void buildHud();
   void renderMinimap(HudBatcher& hud);
   void postStep(); // audio + HUD messages after race_.step
   void startRace();
@@ -54,6 +54,8 @@ private:
   int state_ = kMenu;
   float menuT_ = 0.f;
   float totalTime_ = 0.f;
+  int frameCount_ = 0;
+  float fpsAccum_ = 0.f; // seconds since last FPS print
 
   Vec3 camPos_{0, 6, -30};
   Vec3 camTarget_{0, 0, 0};

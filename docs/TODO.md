@@ -3,37 +3,38 @@
 ## P0 — playable race (must have tonight)
 
 - [x] Project skeleton: flake, CMake, docs, font data, spv2h tool
-- [ ] Math library (vec2/3/4, mat4, helpers) + compile check
-- [ ] Shaders: scene (lighting+fog), sky (gradient+sun), hud (atlas)
-- [ ] VulkanContext: instance/device/swapchain/renderpass/pipelines/sync
-- [ ] Renderer: sky/mesh/hud draw API, UBO ring, font atlas upload
-- [ ] Track: spline circuit, road+curb+pad+startline+scenery meshes,
+- [x] Math library (vec2/3/4, mat4, helpers) + compile check
+- [x] Shaders: scene (lighting+fog), sky (gradient+sun), hud (atlas)
+- [x] VulkanContext: instance/device/swapchain/renderpass/pipelines/sync
+- [x] Renderer: sky/mesh/hud draw API, UBO ring, font atlas upload
+- [x] Track: spline circuit, road+curb+pad+startline+scenery meshes,
       progress mapping, boost pads, item boxes
-- [ ] Kart physics + 4 colored kart meshes
-- [ ] AI drivers
-- [ ] Race: countdown, laps, standings, finish, results
-- [ ] HUD: speed/lap/position/time/charge meter/messages
-- [ ] Chase camera + menu orbit camera
-- [ ] Menu/pause/results states, input handling, restart
-- [ ] --selftest headless race simulation (green)
+- [x] Kart physics + 4 colored kart meshes
+- [x] AI drivers
+- [x] Race: countdown, laps, standings, finish, results
+- [x] HUD: speed/lap/position/time/charge meter/messages
+- [x] Chase camera + menu orbit camera
+- [x] Menu/pause/results states, input handling, restart
+- [x] --selftest headless race simulation (green: 4/4 karts, 3 laps, 156 s)
 - [ ] Build clean with -Wall -Wextra; run on real GPU; screenshot proof
+      (build green; GPU smoke run + screenshot pending)
 
 ## P1 — game feel
 
-- [ ] Sky gradient + sun glow + fog color match
-- [ ] Fake shadows under karts
-- [ ] Kart-kart collisions
-- [ ] Off-road respawn
-- [ ] Minimap (track outline + kart dots)
+- [x] Sky gradient + sun glow + fog color match
+- [x] Fake shadows under karts
+- [x] Kart-kart collisions
+- [x] Off-road respawn
+- [x] Minimap (track outline + kart dots)
 - [ ] Boost pad visual pulse? (static ok)
-- [ ] Window resize handling (swapchain recreate)
-- [ ] --auto smoke mode + --seconds
+- [x] Window resize handling (swapchain recreate)
+- [x] --auto smoke mode + --seconds
 
 ## P2 — polish
 
-- [ ] Audio: engine hum, countdown beeps, boost whoosh, pickup blip, fanfare
-- [ ] Item boxes visual + respawn + effects (BOOST/MEGA/BOO)
-- [ ] Results screen polish (times, best lap)
+- [x] Audio: engine hum, countdown beeps, boost whoosh, pickup blip, fanfare
+- [x] Item boxes visual + respawn + effects (BOOST/MEGA/BOO)
+- [x] Results screen polish (times, best lap)
 - [ ] README screenshots
 - [ ] nix run app verified
 - [ ] Second track? (stretch)

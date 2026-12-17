@@ -122,6 +122,7 @@ int runSelftest(uint64_t seed) {
 } // namespace
 
 int main(int argc, char** argv) {
+  setvbuf(stdout, nullptr, _IONBF, 0); // unbuffered: see progress before a hang
   uint32_t width = 1280, height = 720;
   bool validation = false;
   bool selftest = false;
