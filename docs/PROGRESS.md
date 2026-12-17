@@ -108,3 +108,15 @@ what was done + evidence (build/test/screenshot).
   `pngbbox.py`, `pngdiff.py`, `pngcrop.py`.
 
 (next entries appended as work proceeds)
+
+## 2026-12-17 — FINAL VERIFICATION (ready to play)
+
+- Fresh `rm -rf build result && nix build` → green; artifact verified.
+- `result/bin/nitro-kart --selftest` → PASS (4/4 karts, 3 laps, 156.3 s).
+- Interactive run (menu, no --auto): renders, ~75 fps, exit 0.
+- `./run.sh --auto --seconds 6`: builds + runs + exits 0.
+- Git tree clean at commit `97e0a7f`.
+- **To play tomorrow**: `cd kart-vulkan && ./run.sh` (or `nix run`).
+  Controls: W/↑ accel, S/↓ brake (hold while steering = drift charge,
+  release = mini-turbo), A/D steer, Enter start, Esc pause, R restart,
+  M mute.
