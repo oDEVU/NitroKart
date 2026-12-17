@@ -62,7 +62,7 @@ bool VulkanContext::createInstance(bool validation, std::string* err) {
   app.apiVersion = VK_API_VERSION_1_0;
 
   uint32_t extCount = 0;
-  const char** extNames = SDL_Vulkan_GetInstanceExtensions(&extCount);
+  const char* const* extNames = SDL_Vulkan_GetInstanceExtensions(&extCount);
   if (!extNames) { *err = "no instance extensions from SDL"; return false; }
 
   std::vector<const char*> extensions(extNames, extNames + extCount);
@@ -96,7 +96,7 @@ bool VulkanContext::createInstance(bool validation, std::string* err) {
 }
 
 bool VulkanContext::createSurface() {
-  return SDL_Vulkan_CreateSurface(window_, instance_, nullptr, &surface_) == SDL_TRUE;
+  return SDL_Vulkan_CreateSurface(window_, instance_, nullptr, &surface_) != 0;
 }
 
 bool VulkanContext::pickPhysicalDevice(std::string* err) {
@@ -139,8 +139,8 @@ bool VulkanContext::pickPhysicalDevice(std::string* err) {
 
     // score: discrete > integrated > other; also prefer having a present family
     float score = 0;
-    if (props.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE) score = 100;
-    else if (props.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED) score = 50;
+    if (props.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU) score = 100;
+    else if (props.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU) score = 50;
     else score = 10;
 
     if (score > bestScore_) {
@@ -206,6 +206,17 @@ uint32_t VulkanContext::findMemoryType(uint32_t typeFilter, VkMemoryPropertyFlag
   return ~0u;
 }
 
+bool VulkanContext::allocMemory(VkDeviceSize size, uint32_t typeFilter,
+                                VkMemoryPropertyFlags props, VkDeviceMemory* out) {
+  uint32_t mt = findMemoryType(typeFilter, props);
+  if (mt == ~0u) return false;
+  VkMemoryAllocateInfo ai{};
+  ai.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
+  ai.allocationSize = size;
+  ai.memoryTypeIndex = mt;
+  return vkAllocateMemory(device_, &ai, nullptr, out) == VK_SUCCESS;
+}
+
 bool VulkanContext::createSwapchain(uint32_t w, uint32_t h, std::string* err) {
   VkSurfaceCapabilitiesKHR caps{};
   vkGetPhysicalDeviceSurfaceCapabilitiesKHR(physical_, surface_, &caps);
@@ -218,7 +229,7 @@ bool VulkanContext::createSwapchain(uint32_t w, uint32_t h, std::string* err) {
   // prefer B8G8R8A8_UNORM / SRGB
   VkSurfaceFormatKHR chosen = formats[0];
   for (auto& f : formats) {
-    if (f.format == VK_FORMAT_B8G8R8A8_UNORM && f.colorSpace == VK_COLOR_SPACE_SRGB_NONLINEAR) {
+    if (f.format == VK_FORMAT_B8G8R8A8_UNORM && f.colorSpace == VK_COLOR_SPACE_SRGB_NONLINEAR_KHR) {
       chosen = f;
       break;
     }
@@ -332,6 +343,8 @@ void VulkanContext::destroySwapchain() {
 }
 
 bool VulkanContext::createDepth(uint32_t w, uint32_t h, std::string* err) {
+  (void)w;
+  (void)h; // extent comes from the swapchain (extent_)
   VkImageCreateInfo ic{};
   ic.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
   ic.imageType = VK_IMAGE_TYPE_2D;
@@ -347,9 +360,10 @@ bool VulkanContext::createDepth(uint32_t w, uint32_t h, std::string* err) {
 
   VkMemoryRequirements req{};
   vkGetImageMemoryRequirements(device_, depthImage_, &req);
-  uint32_t mt = findMemoryType(req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL);
-  if (mt == ~0u) { *err = "no depth memory type"; return false; }
-  if (vkAllocateMemory(device_, &req, nullptr, &depthMem_) != VK_SUCCESS) { *err = "depth mem failed"; return false; }
+  if (!allocMemory(req.size, req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, &depthMem_)) {
+    *err = "depth mem failed";
+    return false;
+  }
   vkBindImageMemory(device_, depthImage_, depthMem_, 0);
 
   VkImageViewCreateInfo iv{};
@@ -502,9 +516,9 @@ bool VulkanContext::createUniformBuffers() {
     if (vkCreateBuffer(device_, &bc, nullptr, &uboBuffers_[i]) != VK_SUCCESS) return false;
     VkMemoryRequirements req{};
     vkGetBufferMemoryRequirements(device_, uboBuffers_[i], &req);
-    uint32_t mt = findMemoryType(req.memoryTypeBits,
-                                 VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
-    if (mt == ~0u || vkAllocateMemory(device_, &req, nullptr, &uboMem_[i]) != VK_SUCCESS)
+    if (!allocMemory(req.size, req.memoryTypeBits,
+                     VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+                     &uboMem_[i]))
       return false;
     vkBindBufferMemory(device_, uboBuffers_[i], uboMem_[i], 0);
     void* mapped = nullptr;
@@ -591,9 +605,10 @@ bool VulkanContext::uploadImage(const void* data, uint32_t w, uint32_t h, VkForm
   if (vkCreateBuffer(device_, &bc, nullptr, &staging) != VK_SUCCESS) return false;
   VkMemoryRequirements req{};
   vkGetBufferMemoryRequirements(device_, staging, &req);
-  uint32_t mt = findMemoryType(req.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
   VkDeviceMemory stagingMem = VK_NULL_HANDLE;
-  if (mt == ~0u || vkAllocateMemory(device_, &req, nullptr, &stagingMem) != VK_SUCCESS) {
+  if (!allocMemory(size, req.memoryTypeBits,
+                   VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+                   &stagingMem)) {
     vkDestroyBuffer(device_, staging, nullptr);
     return false;
   }
@@ -624,8 +639,7 @@ bool VulkanContext::uploadImage(const void* data, uint32_t w, uint32_t h, VkForm
     return false;
   }
   vkGetImageMemoryRequirements(device_, *outImage, &req);
-  mt = findMemoryType(req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL);
-  if (mt == ~0u || vkAllocateMemory(device_, &req, nullptr, outMem) != VK_SUCCESS) {
+  if (!allocMemory(req.size, req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, outMem)) {
     vkDestroyImage(device_, *outImage, nullptr);
     *outImage = VK_NULL_HANDLE;
     vkDestroyBuffer(device_, staging, nullptr);
@@ -720,10 +734,10 @@ bool VulkanContext::createVertexBuffer(const void* data, size_t size, VkBuffer* 
   if (vkCreateBuffer(device_, &bc, nullptr, &staging) != VK_SUCCESS) return false;
   VkMemoryRequirements req{};
   vkGetBufferMemoryRequirements(device_, staging, &req);
-  uint32_t mt = findMemoryType(req.memoryTypeBits,
-                               VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
   VkDeviceMemory stagingMem = VK_NULL_HANDLE;
-  if (mt == ~0u || vkAllocateMemory(device_, &req, nullptr, &stagingMem) != VK_SUCCESS) {
+  if (!allocMemory(size, req.memoryTypeBits,
+                   VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+                   &stagingMem)) {
     vkDestroyBuffer(device_, staging, nullptr);
     return false;
   }
@@ -745,8 +759,7 @@ bool VulkanContext::createVertexBuffer(const void* data, size_t size, VkBuffer* 
     return false;
   }
   vkGetBufferMemoryRequirements(device_, buffer, &req);
-  mt = findMemoryType(req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL);
-  if (mt == ~0u || vkAllocateMemory(device_, &req, nullptr, outMem) != VK_SUCCESS) {
+  if (!allocMemory(req.size, req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, outMem)) {
     vkDestroyBuffer(device_, buffer, nullptr);
     vkFreeMemory(device_, stagingMem, nullptr);
     vkDestroyBuffer(device_, staging, nullptr);
@@ -875,7 +888,7 @@ void VulkanContext::endFrame(uint32_t frame) {
 }
 
 void VulkanContext::present(uint32_t frame, uint32_t imageIndex) {
-  VkPresentInfoInfo pi{};
+  VkPresentInfoKHR pi{};
   pi.sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR;
   pi.waitSemaphoreCount = 1;
   pi.pWaitSemaphores = &renderFinishedSem_[frame];

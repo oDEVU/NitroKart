@@ -106,7 +106,10 @@ private:
   bool createSync();
   bool createTransferResources();
   uint32_t findMemoryType(uint32_t typeFilter, VkMemoryPropertyFlags props);
+  bool allocMemory(VkDeviceSize size, uint32_t typeFilter, VkMemoryPropertyFlags props,
+                   VkDeviceMemory* out);
   bool createFontSampler();
+  bool createFontAtlas();
 
   SDL_Window* window_ = nullptr;
   uint32_t winW_ = 1280, winH_ = 720;

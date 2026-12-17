@@ -23,7 +23,7 @@ struct HudVertex {
   float uv[2];  // atlas UV
   float color[4];
 };
-static_assert(sizeof(HudVertex) == 40);
+static_assert(sizeof(HudVertex) == 32);
 
 // GPU-side mesh handle.
 struct Mesh {

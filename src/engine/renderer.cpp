@@ -50,10 +50,11 @@ bool Renderer::createPipelines(std::string* err) {
     pc.stageFlags = VK_SHADER_STAGE_VERTEX_BIT;
     pc.offset = 0;
     pc.size = sizeof(DrawPush);
+    VkDescriptorSetLayout sceneDS = ctx_.sceneSetLayout();
     VkPipelineLayoutCreateInfo li{};
     li.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
     li.setLayoutCount = 1;
-    li.pSetLayouts = &ctx_.sceneSetLayout();
+    li.pSetLayouts = &sceneDS;
     li.pushConstantRangeCount = 1;
     li.pPushConstantRanges = &pc;
     if (vkCreatePipelineLayout(ctx_.device(), &li, nullptr, &sceneLayout_) != VK_SUCCESS) {
@@ -62,10 +63,11 @@ bool Renderer::createPipelines(std::string* err) {
     }
   }
   {
+    VkDescriptorSetLayout hudDS = ctx_.hudSetLayout();
     VkPipelineLayoutCreateInfo li{};
     li.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
     li.setLayoutCount = 1;
-    li.pSetLayouts = &ctx_.hudSetLayout();
+    li.pSetLayouts = &hudDS;
     if (vkCreatePipelineLayout(ctx_.device(), &li, nullptr, &hudLayout_) != VK_SUCCESS) {
       *err = "hud layout failed";
       return false;
@@ -114,7 +116,7 @@ bool Renderer::createPipelines(std::string* err) {
 
   auto makePipe = [&](const uint32_t* vWords, uint32_t vLen, const uint32_t* fWords,
                       uint32_t fLen, VkPipelineLayout layout,
-                      const VkVertexInputStateCreateInfo* vin, bool cullBack,
+                      const VkPipelineVertexInputStateCreateInfo* vin, bool cullBack,
                       bool depthTest, bool depthWrite, VkPipeline* out) -> bool {
     VkShaderModuleCreateInfo vci{}, fci{};
     writeSPIRV(vci, vWords, vLen);
@@ -177,7 +179,7 @@ bool Renderer::createPipelines(std::string* err) {
   sceneAttrs[1].format = VK_FORMAT_R32G32B32A32_SFLOAT; sceneAttrs[1].offset = 12;
   sceneAttrs[2].location = 2; sceneAttrs[2].binding = 0;
   sceneAttrs[2].format = VK_FORMAT_R32G32B32_SFLOAT; sceneAttrs[2].offset = 28;
-  VkVertexInputStateCreateInfo sceneVI{};
+  VkPipelineVertexInputStateCreateInfo sceneVI{};
   sceneVI.sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO;
   sceneVI.vertexBindingDescriptionCount = 1;
   sceneVI.pVertexBindingDescriptions = &sceneBinding;
@@ -196,7 +198,7 @@ bool Renderer::createPipelines(std::string* err) {
   hudAttrs[1].format = VK_FORMAT_R32G32_SFLOAT; hudAttrs[1].offset = 8;
   hudAttrs[2].location = 2; hudAttrs[2].binding = 0;
   hudAttrs[2].format = VK_FORMAT_R32G32B32A32_SFLOAT; hudAttrs[2].offset = 16;
-  VkVertexInputStateCreateInfo hudVI{};
+  VkPipelineVertexInputStateCreateInfo hudVI{};
   hudVI.sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO;
   hudVI.vertexBindingDescriptionCount = 1;
   hudVI.pVertexBindingDescriptions = &hudBinding;
@@ -204,7 +206,7 @@ bool Renderer::createPipelines(std::string* err) {
   hudVI.pVertexAttributeDescriptions = hudAttrs;
 
   // no-vertex-input state (sky)
-  VkVertexInputStateCreateInfo emptyVI{};
+  VkPipelineVertexInputStateCreateInfo emptyVI{};
   emptyVI.sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO;
 
   if (!makePipe(scene_vert_spv, scene_vert_spv_len, scene_frag_spv, scene_frag_spv_len,
@@ -261,7 +263,12 @@ bool Renderer::createHudBuffers() {
         break;
       }
     }
-    if (mt == ~0u || vkAllocateMemory(ctx_.device(), &req, nullptr, &hudMem_[i]) != VK_SUCCESS)
+    if (mt == ~0u) return false;
+    VkMemoryAllocateInfo ai{};
+    ai.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
+    ai.allocationSize = req.size;
+    ai.memoryTypeIndex = mt;
+    if (vkAllocateMemory(ctx_.device(), &ai, nullptr, &hudMem_[i]) != VK_SUCCESS)
       return false;
     vkBindBufferMemory(ctx_.device(), hudBuffers_[i], hudMem_[i], 0);
     void* mapped = nullptr;
@@ -295,8 +302,9 @@ bool Renderer::beginFrame(const SceneUBO& ubo, uint32_t* imageIndexOut) {
 void Renderer::drawSky() {
   VkCommandBuffer cb = ctx_.commandBuffer(frame_);
   vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, skyPipe_);
+  VkDescriptorSet set = ctx_.sceneDescriptorSet(frame_);
   vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, sceneLayout_, 0, 1,
-                          &ctx_.sceneDescriptorSet(frame_), 0, nullptr);
+                          &set, 0, nullptr);
   VkBuffer nullBuf = VK_NULL_HANDLE;
   VkDeviceSize zero = 0;
   vkCmdBindVertexBuffers(cb, 0, 1, &nullBuf, &zero);
@@ -307,8 +315,9 @@ void Renderer::drawMesh(const Mesh& mesh, const Mat4& model, const Vec4& tint) {
   if (!mesh.valid()) return;
   VkCommandBuffer cb = ctx_.commandBuffer(frame_);
   vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, scenePipe_);
+  VkDescriptorSet set = ctx_.sceneDescriptorSet(frame_);
   vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, sceneLayout_, 0, 1,
-                          &ctx_.sceneDescriptorSet(frame_), 0, nullptr);
+                          &set, 0, nullptr);
   DrawPush push{};
   push.model = model;
   push.tint = tint;
@@ -325,8 +334,9 @@ void Renderer::drawHud(const std::vector<HudVertex>& verts) {
   std::memcpy(hudPtrs_[frame_], verts.data(), verts.size() * sizeof(HudVertex));
   VkCommandBuffer cb = ctx_.commandBuffer(frame_);
   vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, hudPipe_);
+  VkDescriptorSet hudSet = ctx_.hudDescriptorSet();
   vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, hudLayout_, 0, 1,
-                          &ctx_.hudDescriptorSet(), 0, nullptr);
+                          &hudSet, 0, nullptr);
   VkBuffer buf = hudBuffers_[frame_];
   VkDeviceSize offset = 0;
   vkCmdBindVertexBuffers(cb, 0, 1, &buf, &offset);

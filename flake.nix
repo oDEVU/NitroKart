@@ -2,7 +2,11 @@
   description = "NITRO KART — a Mario-Kart-style 3D kart racing game in C++20 + Vulkan";
 
   inputs = {
-    nixpkgs.url = "github:NixOS/nixpkgs/nixos-26.05";
+    # NOTE: nixos-26.05's SDL3 audio stack (alsa/lame/vorbis/opus) requires
+    # GLIBC_2.43+ symbols while the branch ships glibc 2.42 — broken combo.
+    # nixpkgs-unstable is consistent (SDL3 3.4.20 + matching glibc), so we
+    # use it. Derivation builds are fully self-contained (patched interpreter).
+    nixpkgs.url = "github:NixOS/nixpkgs/nixpkgs-unstable";
   };
 
   outputs = { self, nixpkgs }:
@@ -58,17 +62,19 @@
         '';
       };
 
+      # Convenience: `nix run` builds (cached) and runs the game.
       packages.${system}.default = pkgs.stdenv.mkDerivation {
         pname = "nitro-kart";
         version = "0.1.0";
         src = self;
 
-        nativeBuildInputs = buildTools ++ [ pkgs.vulkan-validation-layers ];
+        nativeBuildInputs = buildTools ++ [ pkgs.vulkan-validation-layers pkgs.patchelf ];
         buildInputs = libs;
 
         configurePhase = ''
           runHook preConfigure
-          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_PREFIX_PATH="${pkgs.lib.makeSearchPathOutput "dev" "" libs}"
           runHook postConfigure
         '';
 
@@ -86,21 +92,9 @@
         '';
       };
 
-      # Convenience: `nix run` enters the devshell and runs the game,
-      # building it first if needed.
-      apps.${system}.run = let
-        game = pkgs.writeShellScriptBin "nitro-kart-run" ''
-          set -e
-          if [ ! -x build/nitro-kart ]; then
-            echo "[nitro-kart] building..."
-            cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo >/dev/null
-            cmake --build build >/dev/null
-          fi
-          exec ./build/nitro-kart "$@"
-        '';
-      in {
+      apps.${system}.default = {
         type = "app";
-        program = "${game}/bin/nitro-kart-run";
+        program = "${packages.${system}.default}/bin/nitro-kart";
       };
     };
 }

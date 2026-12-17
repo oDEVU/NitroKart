@@ -10,8 +10,6 @@ if(NOT CMAKE_BUILD_TYPE)
 endif()
 
 add_compile_options(-Wall -Wextra -Wno-unused-variable)
-add_compile_options($<$<CONFIG:Debug>:-O0 -g>)
-add_compile_options($<$<CONFIG:RelWithDebInfo>:-O2 -g>)
 
 # ---------------------------------------------------------------------------
 # Dependencies
@@ -42,13 +40,13 @@ function(add_shader_pair NAME)
 
   add_custom_command(
     OUTPUT ${V_SPIV}
-    COMMAND ${GLSLANG_VALIDATOR} -V --target-env vulkan1.2 -O ${V_SRC} -o ${V_SPIV}
+    COMMAND ${GLSLANG_VALIDATOR} -V --target-env vulkan1.2 ${V_SRC} -o ${V_SPIV}
     DEPENDS ${V_SRC} ${GLSLANG_VALIDATOR}
     COMMENT "Compiling ${NAME}.vert"
   )
   add_custom_command(
     OUTPUT ${F_SPIV}
-    COMMAND ${GLSLANG_VALIDATOR} -V --target-env vulkan1.2 -O ${F_SRC} -o ${F_SPIV}
+    COMMAND ${GLSLANG_VALIDATOR} -V --target-env vulkan1.2 ${F_SRC} -o ${F_SPIV}
     DEPENDS ${F_SRC} ${GLSLANG_VALIDATOR}
     COMMENT "Compiling ${NAME}.frag"
   )

@@ -30,7 +30,7 @@ layout(push_constant) uniform Push {
 void main() {
   vec4 world = push.model * vec4(inPos, 1.0);
   vWorldPos = world.xyz;
-  vColor = inColor * push.tint;
+  vColor = (inColor * push.tint).rgb;
   vNormal = mat3(push.model) * inNormal;
   gl_Position = ubo.viewProj * world;
 }
