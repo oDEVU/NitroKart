@@ -69,9 +69,10 @@ int runSelftest(uint64_t seed) {
                     karts[i].speed, i, tick);
         return 1;
       }
-      if (karts[i].progress < -1e-3f || karts[i].progress >= tr.totalLen + 1e-3f) {
-        std::printf("[selftest] FAIL: progress %.2f out of [0,%.1f), kart %d\n",
-                    karts[i].progress, tr.totalLen, i);
+      if (karts[i].progress < -1e-3f ||
+          karts[i].progress >= 3.f * tr.totalLen + 100.f) {
+        std::printf("[selftest] FAIL: progress %.2f out of [0, %.1f), kart %d tick %d\n",
+                    karts[i].progress, 3.f * tr.totalLen + 100.f, i, tick);
         return 1;
       }
       if (karts[i].lapsDone < 0 || karts[i].lapsDone > 3) {
@@ -85,7 +86,23 @@ int runSelftest(uint64_t seed) {
       }
     }
     finished = 0;
-    for (int i = 0; i < 4; i++) finished += karts[i].finished ? 1 : 0;
+    for (int i = 0; i < 4; i++) {
+      finished += karts[i].finished ? 1 : 0;
+      static int prevFinished[4] = {0, 0, 0, 0};
+      static int prevLaps[4] = {0, 0, 0, 0};
+      if (karts[i].finished != prevFinished[i]) {
+        prevFinished[i] = karts[i].finished;
+        std::printf("[selftest] kart %d finished=%d at tick %d t=%.1f laps=%d progress=%.2f finishT=%.1f\n",
+                    i, int(karts[i].finished), tick, t, karts[i].lapsDone,
+                    karts[i].progress, karts[i].finishTime);
+      }
+      if (karts[i].lapsDone != prevLaps[i]) {
+        std::printf("[selftest] kart %d laps %d -> %d at tick %d progress=%.2f spd=%.1f\n",
+                    i, prevLaps[i], karts[i].lapsDone, tick, karts[i].progress,
+                    karts[i].speed);
+        prevLaps[i] = karts[i].lapsDone;
+      }
+    }
     if (finished == 4) break;
   }
 

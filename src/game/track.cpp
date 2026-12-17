@@ -6,10 +6,11 @@
 namespace nk {
 
 std::vector<Vec3> Track::defaultControlPoints() {
+  // Flat circuit on the XZ plane (Y = up).
   return {
-      {0, 0, 0},     {260, 0, 0},   {350, 80, 0},  {330, 200, 0},
-      {220, 260, 0}, {80, 240, 0},  {-10, 160, 0}, {-70, 90, 0},
-      {-10, 20, 0},
+      {0, 0, 0},     {260, 0, 0},   {350, 0, 80},  {330, 0, 200},
+      {220, 0, 260}, {80, 0, 240},  {-10, 0, 160}, {-70, 0, 90},
+      {-10, 0, 20},
   };
 }
 
@@ -249,18 +250,16 @@ int Track::nearestIndex(const Vec3& pos) const {
 }
 
 float Track::projectProgress(const Vec3& pos, float prevProgress) const {
+  // Continuous (unwrapped) arc length with sub-sample precision: project
+  // onto the tangent line through the nearest sample, then pick the wrap
+  // (sJ + k*L) closest to prevProgress. Robust against nearest-index
+  // flicker at the start/finish seam.
   int j = nearestIndex(pos);
   float sJ = cumLen[j];
-  // candidates: sJ, sJ-L, sJ+L — pick the one closest to prevProgress
-  float best = sJ;
-  float bestD = std::fabs(sJ - prevProgress);
-  float c2 = sJ - totalLen;
-  float d2 = std::fabs(c2 - prevProgress);
-  if (d2 < bestD) { best = c2; bestD = d2; }
-  float c3 = sJ + totalLen;
-  float d3 = std::fabs(c3 - prevProgress);
-  if (d3 < bestD) { best = c3; bestD = d3; }
-  return best;
+  Vec3 t = (centerline[(j + 1) % (int)centerline.size()] - centerline[j]).normalized();
+  float sLocal = sJ + (pos - centerline[j]).dot(t);
+  float k = std::lround((prevProgress - sLocal) / totalLen);
+  return sLocal + float(k) * totalLen;
 }
 
 float Track::lateralDistance(const Vec3& pos, int i) const {

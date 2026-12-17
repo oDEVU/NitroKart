@@ -17,9 +17,9 @@ void AIController::update(Kart& k, const Track& tr, float raceTime,
                           float playerProgress, int targetLaps) {
   (void)targetLaps; // karts finish internally; AI just coasts afterwards
   if (k.finished) {
-    // Coast to a stop after finishing.
+    // Coast to a stop after finishing (no brake: it would engage reverse).
     k.throttle = 0;
-    k.brake = 0.4f;
+    k.brake = 0;
     k.steer = 0;
     return;
   }

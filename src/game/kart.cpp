@@ -28,6 +28,7 @@ void Kart::reset(const Track& track, float startS, float lateral) {
 }
 
 void Kart::update(float dt, const Track& track, float raceTime, int targetLaps) {
+  constexpr float kReverseMax = 6.f; // m/s backwards
   // --- timers ---
   boostTimer = std::max(0.f, boostTimer - dt);
   slowTimer = std::max(0.f, slowTimer - dt);
@@ -53,7 +54,14 @@ void Kart::update(float dt, const Track& track, float raceTime, int targetLaps) 
     speed += a * throttle * dt;
   }
   if (brake > 0) {
-    speed -= brakeDecel * brake * dt;
+    if (speed > 0.f) {
+      // Braking decelerates toward a stop, never past it.
+      speed = std::max(0.f, speed - brakeDecel * brake * dt);
+    } else {
+      // Holding brake while stopped (or reversing): slowly reverse.
+      speed -= 9.f * brake * dt;
+      speed = std::max(speed, -kReverseMax);
+    }
   }
   // coast drag when neither pressed
   if (throttle <= 0 && brake <= 0) {
@@ -62,7 +70,6 @@ void Kart::update(float dt, const Track& track, float raceTime, int targetLaps) 
     if (std::fabs(speed) < 0.4f) speed = 0;
   }
   // clamp
-  constexpr float kReverseMax = 6.f;
   speed = std::clamp(speed, -kReverseMax, maxS);
 
   // --- steering ---
@@ -89,12 +96,13 @@ void Kart::update(float dt, const Track& track, float raceTime, int targetLaps) 
   Vec3 f = forward();
   pos += f * (speed * dt);
 
-  // --- project progress + lap logic ---
+  // --- project progress + lap logic (progress is continuous, unwrapped) ---
   float newS = track.projectProgress(pos, progress);
-  float ds = newS - progress;
-  if (ds < -track.totalLen * 0.5f) {
-    // crossed the start line forwards -> lap complete
-    lapsDone++;
+  int lapNow = int(std::floor(newS / track.totalLen));
+  if (lapNow < 0) lapNow = 0; // never "negative laps" (pre-start wiggle / undo)
+  if (lapNow > lapsDone) {
+    // Crossed the start line forwards.
+    lapsDone = lapNow;
     lastLap = raceTime - lapStartTime;
     lapStartTime = raceTime;
     if (lastLap > 0.5f && lastLap < bestLap) bestLap = lastLap;
@@ -102,9 +110,9 @@ void Kart::update(float dt, const Track& track, float raceTime, int targetLaps) 
       finished = true;
       finishTime = raceTime;
     }
-  } else if (ds > track.totalLen * 0.5f) {
-    // crossed backwards -> undo a lap
-    lapsDone--;
+  } else if (lapNow < lapsDone) {
+    // Crossed backwards: undo.
+    lapsDone = lapNow;
     lapStartTime = raceTime;
   }
   progress = newS;
