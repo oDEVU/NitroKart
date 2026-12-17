@@ -46,7 +46,7 @@ bool Game::init(SDL_Window* window, uint32_t w, uint32_t h,
     return false;
   }
 
-  renderer_.setClearColor(0.62f, 0.72f, 0.86f, 1.f);
+  renderer_.setClearColor(Vec4{0.62f, 0.72f, 0.86f, 1.f});
   audio_.init(); // best effort: game runs silently if no audio device
   playerAI_.reset(0.86f, 0xBEEFu);
 

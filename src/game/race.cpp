@@ -117,8 +117,8 @@ void Race::step(float dt) {
         float dist = std::sqrt(dist2);
         float overlap = 2.f * kRad - dist;
         Vec3 n{d.x / dist, 0, d.z / dist};
-        karts[i].pos -= n * (overlap * 0.5f);
-        karts[j].pos += n * (overlap * 0.5f);
+        karts[i].pos = karts[i].pos - n * (overlap * 0.5f);
+        karts[j].pos = karts[j].pos + n * (overlap * 0.5f);
         // Small speed penalty both ways (bumping is costly).
         karts[i].speed *= 0.88f;
         karts[j].speed *= 0.88f;

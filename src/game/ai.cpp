@@ -15,6 +15,7 @@ void AIController::reset(float baseSkill, uint64_t seed) {
 
 void AIController::update(Kart& k, const Track& tr, float raceTime,
                           float playerProgress, int targetLaps) {
+  (void)targetLaps; // karts finish internally; AI just coasts afterwards
   if (k.finished) {
     // Coast to a stop after finishing.
     k.throttle = 0;

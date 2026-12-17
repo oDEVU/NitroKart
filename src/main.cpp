@@ -49,8 +49,9 @@ int runSelftest(uint64_t seed) {
 
   constexpr float dt = 1.f / 60.f;
   constexpr int kMaxTicks = int(400.f / dt); // 400 s budget
+  int tick = 0;
   int finished = 0;
-  for (int tick = 0; tick < kMaxTicks; tick++) {
+  for (; tick < kMaxTicks; tick++) {
     float t = float(tick) * dt;
     for (int i = 0; i < 4; i++) {
       ais[i].update(karts[i], tr, t, karts[0].progress, 3);
