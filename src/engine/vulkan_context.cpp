@@ -45,8 +45,8 @@ bool VulkanContext::init(SDL_Window* window, uint32_t w, uint32_t h, bool valida
   if (!createFontAtlas()) { *err = "font atlas upload failed"; return false; }
   if (!createSwapchain(w, h, err)) return false;
   if (!createDepth(w, h, err)) return false;
-  if (!createFramebuffers(err)) return false;
   if (!createRenderPass()) { *err = "render pass failed"; return false; }
+  if (!createFramebuffers(err)) return false;
   if (!createDescriptorResources()) { *err = "descriptors failed"; return false; }
   if (!createUniformBuffers()) { *err = "uniform buffers failed"; return false; }
   if (!createSync()) { *err = "sync objects failed"; return false; }
