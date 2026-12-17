@@ -16,8 +16,9 @@
 - [x] Chase camera + menu orbit camera
 - [x] Menu/pause/results states, input handling, restart
 - [x] --selftest headless race simulation (green: 4/4 karts, 3 laps, 156 s)
-- [ ] Build clean with -Wall -Wextra; run on real GPU; screenshot proof
-      (build green; GPU smoke run + screenshot pending)
+- [x] Build clean with -Wall -Wextra; run on real GPU; screenshot proof
+      (GPU run green at ~74 fps; `--validate` = 0 errors; screenshot in
+      docs/screenshot.png)
 
 ## P1 — game feel
 
@@ -35,7 +36,7 @@
 - [x] Audio: engine hum, countdown beeps, boost whoosh, pickup blip, fanfare
 - [x] Item boxes visual + respawn + effects (BOOST/MEGA/BOO)
 - [x] Results screen polish (times, best lap)
-- [ ] README screenshots
+- [x] README screenshots (docs/screenshot.png referenced)
 - [ ] nix run app verified
 - [ ] Second track? (stretch)
 

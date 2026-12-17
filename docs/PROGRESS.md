@@ -66,5 +66,45 @@ what was done + evidence (build/test/screenshot).
   44.88/45.60/47.38/51.08 s, all invariants pass, exit 0.
 - **nix build GREEN**: `nix build --no-write-lock-file` →
   `result/bin/nitro-kart` (199 KB, self-contained).
+- **Hang #1 fixed (frame 0)**: in-flight fences were created unsignaled,
+  so the first `vkWaitForFences` deadlocked. Fences now pre-signaled at
+  creation, `vkResetFences` after each wait (submitting with an
+  already-signaled fence is illegal). Game renders and exits 0.
+- **Validation campaign (with `--validate`)**: went 111 errors → 4 → 0:
+  - shared command pool reset invalidated the *other* in-flight frame's
+    command buffer (VUID-00040) → **per-frame command pools**
+    (`cmdPools_[kMaxFramesInFlight]`).
+  - render pass was begun but never ended → `vkQueuePresentKHR` got a
+    COLOR_ATTACHMENT image and `vkEndCommandBuffer` was illegal →
+    `vkCmdEndRenderPass` in `endFrame` (finalLayout PRESENT_SRC now
+    applies).
+  - HUD was drawn *after* `endFrame` (recorded into an ended command
+    buffer) → HUD quads are now built (`buildHud()`) and drawn **inside**
+    the render pass in `renderScene()` before `endFrame`.
+  - `drawSky()` bound a null vertex buffer; the sky is a vertexless
+    fullscreen triangle (`gl_VertexIndex`) → bind removed.
+  - SPIR-V 1.5 modules need Vulkan 1.2 → instance/version + device
+    selection require `apiVersion >= 1.2`.
+  - `renderFinishedSem_` re-signaled before the prior present consumed
+    it (VUID-00067) → `vkQueueWaitIdle(presentQ_)` in `beginFrame`
+    (doubles as a vsync-style throttle).
+  - `shutdown()` leaked framebuffers (never destroyed `framebuffers_`)
+    → now calls `destroySwapchain()`.
+- **Validation CLEAN**: `--validate --auto` run → **0 validation
+  errors**, exit 0. (`/tmp/opencode/validate7.log`)
+- **FPS evidence**: `--auto --seconds 10` prints `[game] 74.6 fps`
+  steady-state (FPS counter added: once-per-second stdout readout).
+  The present-wait fix did not hurt frame rate.
+- **nix build re-GREEN + verified**: `result/bin/nitro-kart --selftest`
+  PASS (4/4 karts, 3 laps, 156.3 s) and `--auto --seconds 8` runs at
+  ~74 fps, exit 0. Commit `1705d72`.
+- **Screenshot proof**: `grim` captures of a live `--auto` race
+  (menu shot vs race shot differ by 71 k sampled pixels → animated
+  scene). Game window located at screen x[1106..2938] y[490..1492];
+  race frame cropped to 1280×720 and saved as
+  `docs/screenshot.png` (pixel stats: 49% sky-color, mean brightness
+  117/255, 65 distinct color buckets → real rendered content, not a
+  blank frame). Analysis scripts: `/tmp/opencode/pngstat.py`,
+  `pngbbox.py`, `pngdiff.py`, `pngcrop.py`.
 
 (next entries appended as work proceeds)
