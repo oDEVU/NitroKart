@@ -1,0 +1,46 @@
+// race.hpp — race orchestration: karts, items, collisions, standings.
+// Pure CPU logic; the Game layer only feeds input and reads state.
+#pragma once
+
+#include "track.hpp"
+#include "kart.hpp"
+#include "ai.hpp"
+#include "../math/math.hpp"
+#include <vector>
+
+namespace nk {
+
+struct PlayerInput {
+  float throttle = 0.f, brake = 0.f, steer = 0.f;
+};
+
+struct Race {
+  static constexpr int kKarts = 4;
+  static constexpr int kLaps = 3;
+
+  Track track;
+  Kart karts[kKarts];          // index 0 = player, 1..3 = AI
+  AIController ais[kKarts - 1];
+  PlayerInput input;
+  Rng itemRng{0x5EED1234};
+
+  // --- state ---
+  int state = 0;               // 0 = countdown, 1 = racing, 2 = finished
+  float countdown = 3.0f;      // seconds remaining on the grid
+  float goFlash = 0.f;         // seconds since GO (for HUD "GO!" flash)
+  float time = 0.f;            // race clock (seconds)
+  std::vector<int> standings;  // kart indices, best first
+
+  int playerIdx = 0;
+
+  void init(uint64_t seed = 0x1234);
+  void reset(); // restart the race (same track, fresh karts)
+  void step(float dt);
+
+  bool isCountdown() const { return state == 0; }
+  bool isRacing() const { return state == 1; }
+  bool isFinished() const { return state == 2; }
+  int playerPosition() const; // 1-based place of the player kart
+};
+
+} // namespace nk

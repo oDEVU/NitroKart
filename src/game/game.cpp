@@ -1,1 +1,468 @@
-// stub — implementation follows
+// game.cpp — states, camera, input, scene + HUD rendering.
+#include "game.hpp"
+#include <SDL3/SDL.h>
+#include <cmath>
+#include <cstdio>
+#include <algorithm>
+#include <chrono>
+#include <thread>
+
+namespace nk {
+
+namespace {
+
+std::string fmtTime(float t) {
+  if (t < 0) t = 0;
+  int m = int(t) / 60;
+  int s = int(t) % 60;
+  int cs = int((t - float(int(t))) * 100.f) % 100;
+  char buf[16];
+  std::snprintf(buf, sizeof(buf), "%d:%02d.%02d", m, s, cs);
+  return buf;
+}
+
+constexpr float kFovY = 1.0471976f; // 60 degrees
+constexpr float kTanHalfFov = 0.5773503f; // tan(30 deg)
+
+} // namespace
+
+bool Game::init(SDL_Window* window, uint32_t w, uint32_t h,
+                const GameOptions& opts, std::string* err) {
+  window_ = window;
+  width_ = w;
+  height_ = h;
+  opts_ = opts;
+
+  if (!renderer_.init(window_, width_, height_, opts_.validate, err)) return false;
+
+  race_.init(opts_.seed);
+  worldMesh_ = renderer_.createMesh(race_.track.worldVerts);
+  itemMesh_ = renderer_.createMesh(Track::buildItemBoxMesh());
+  for (int i = 0; i < Race::kKarts; i++) {
+    kartMesh_[i] = renderer_.createMesh(Track::buildKartMesh(race_.karts[i].color));
+  }
+  if (!worldMesh_.valid() || !itemMesh_.valid() || !kartMesh_[0].valid()) {
+    *err = "mesh upload failed";
+    return false;
+  }
+
+  renderer_.setClearColor(0.62f, 0.72f, 0.86f, 1.f);
+  audio_.init(); // best effort: game runs silently if no audio device
+  playerAI_.reset(0.86f, 0xBEEFu);
+
+  // Track bounding box (for the orbit camera + minimap).
+  bMinX_ = bMaxX_ = race_.track.centerline[0].x;
+  bMinZ_ = bMaxZ_ = race_.track.centerline[0].z;
+  for (const auto& p : race_.track.centerline) {
+    bMinX_ = std::min(bMinX_, p.x); bMaxX_ = std::max(bMaxX_, p.x);
+    bMinZ_ = std::min(bMinZ_, p.z); bMaxZ_ = std::max(bMaxZ_, p.z);
+  }
+
+  state_ = kMenu;
+  return true;
+}
+
+void Game::run(float maxSeconds) {
+  using Clock = std::chrono::steady_clock;
+  auto frameStart = Clock::now();
+  auto last = frameStart;
+  const auto budget = std::chrono::milliseconds(16); // ~60 fps
+
+  while (!quit_) {
+    auto now = Clock::now();
+    float dt = std::min(std::chrono::duration<float>(now - last).count(), 0.05f);
+    last = now;
+    totalTime_ += dt;
+
+    handleEvents();
+    updateInput();
+    updateCamera(dt);
+
+    if (state_ == kRacing) race_.step(dt);
+    if (state_ == kMenu) menuT_ += dt;
+    postStep();
+    if (state_ == kRacing && race_.isFinished()) state_ = kResults;
+
+    renderScene();
+    renderHUD();
+
+    if (maxSeconds > 0.f && totalTime_ >= maxSeconds) break;
+
+    auto target = frameStart + budget;
+    frameStart = last;
+    if (target > Clock::now()) std::this_thread::sleep_until(target);
+  }
+}
+
+void Game::shutdown() {
+  renderer_.waitIdle();
+  renderer_.destroyMesh(worldMesh_);
+  renderer_.destroyMesh(itemMesh_);
+  for (int i = 0; i < Race::kKarts; i++) renderer_.destroyMesh(kartMesh_[i]);
+  audio_.shutdown();
+  renderer_.shutdown();
+}
+
+// --------------------------------------------------------------------------
+// Events + input
+// --------------------------------------------------------------------------
+
+void Game::handleEvents() {
+  SDL_Event e;
+  while (SDL_PollEvent(&e)) {
+    if (e.type == SDL_EVENT_QUIT) { quit_ = true; continue; }
+    if (e.type == SDL_EVENT_WINDOW_RESIZED) {
+      width_ = uint32_t(e.window.data1);
+      height_ = uint32_t(e.window.data2);
+      std::string err;
+      renderer_.resize(width_, height_, &err);
+    }
+  }
+}
+
+void Game::updateInput() {
+  const bool* keys = SDL_GetKeyboardState(nullptr);
+  auto held = [&](SDL_Scancode sc) -> bool {
+    return keys && sc < 512 && keys[sc];
+  };
+  bool enterEdge = held(SDL_SCANCODE_RETURN) && !prevKeys_[SDL_SCANCODE_RETURN];
+  bool escEdge = held(SDL_SCANCODE_ESCAPE) && !prevKeys_[SDL_SCANCODE_ESCAPE];
+  bool rEdge = held(SDL_SCANCODE_R) && !prevKeys_[SDL_SCANCODE_R];
+  bool mEdge = held(SDL_SCANCODE_M) && !prevKeys_[SDL_SCANCODE_M];
+
+  // --- state transitions ---
+  if (mEdge) {
+    muted_ = !muted_;
+    audio_.setMuted(muted_);
+  }
+  switch (state_) {
+    case kMenu:
+      if (enterEdge) startRace();
+      if (escEdge) quit_ = true;
+      break;
+    case kRacing:
+      if (escEdge) state_ = kPaused;
+      if (rEdge) startRace();
+      break;
+    case kPaused:
+      if (escEdge || enterEdge) state_ = kRacing;
+      if (rEdge) startRace();
+      break;
+    case kResults:
+      if (enterEdge || rEdge) startRace();
+      if (escEdge) quit_ = true;
+      break;
+  }
+
+  // --- driving input (only while racing) ---
+  if (state_ == kRacing) {
+    if (opts_.autoDrive) {
+      playerAI_.update(race_.karts[0], race_.track, race_.time,
+                       race_.karts[1].progress, Race::kLaps);
+      race_.input = {race_.karts[0].throttle, race_.karts[0].brake,
+                     race_.karts[0].steer};
+    } else {
+      float throttle = (held(SDL_SCANCODE_W) || held(SDL_SCANCODE_UP)) ? 1.f : 0.f;
+      float brake = (held(SDL_SCANCODE_S) || held(SDL_SCANCODE_DOWN)) ? 1.f : 0.f;
+      float steer = (held(SDL_SCANCODE_D) || held(SDL_SCANCODE_RIGHT) ? 1.f : 0.f) -
+                    (held(SDL_SCANCODE_A) || held(SDL_SCANCODE_LEFT) ? 1.f : 0.f);
+      race_.input = {throttle, brake, steer};
+    }
+  }
+
+  // Snapshot for next frame's edge detection.
+  for (int i = 0; i < 512; i++) prevKeys_[i] = (keys && i < 512) ? keys[i] : false;
+}
+
+void Game::startRace() {
+  race_.reset();
+  state_ = kRacing;
+  lastPlayerLaps_ = 0;
+  lastCountdownInt_ = 4;
+  lastItem_ = -1;
+  goPlayed_ = false;
+  finishedPlayed_ = false;
+  prevBoost_ = 0.f;
+  hudMsg_.clear();
+  hudMsgT_ = 0.f;
+  // Snap the camera behind the player kart to avoid a swoop from the menu.
+  const Kart& p = race_.karts[race_.playerIdx];
+  Vec3 f = p.forward();
+  camPos_ = p.pos - f * 9.5f + Vec3{0, 4.6f, 0};
+  camTarget_ = p.pos + f * 7.f + Vec3{0, 1.4f, 0};
+}
+
+// --------------------------------------------------------------------------
+// Camera
+// --------------------------------------------------------------------------
+
+void Game::updateCamera(float dt) {
+  Vec3 desired;
+  if (state_ == kMenu) {
+    Vec3 center{(bMinX_ + bMaxX_) * 0.5f, 0, (bMinZ_ + bMaxZ_) * 0.5f};
+    float radius = std::max(bMaxX_ - bMinX_, bMaxZ_ - bMinZ_) * 0.75f + 60.f;
+    float a = menuT_ * 0.12f;
+    desired = center + Vec3{std::cos(a) * radius, 55.f, std::sin(a) * radius};
+    camTarget_ = center;
+  } else {
+    const Kart& p = race_.karts[race_.playerIdx];
+    Vec3 f = p.forward();
+    desired = p.pos - f * 9.5f + Vec3{0, 4.6f, 0};
+    camTarget_ = p.pos + f * 7.f + Vec3{0, 1.4f, 0};
+  }
+  float t = 1.f - std::exp(-dt * 5.f);
+  camPos_ = camPos_ + (desired - camPos_) * t;
+
+  camFwd_ = (camTarget_ - camPos_).normalized();
+  camRight_ = camFwd_.cross(Vec3{0, 1, 0}).normalized();
+  camUp_ = camRight_.cross(camFwd_).normalized();
+}
+
+// --------------------------------------------------------------------------
+// Scene
+// --------------------------------------------------------------------------
+
+void Game::renderScene() {
+  SceneUBO ubo{};
+  float aspect = height_ > 0 ? float(width_) / float(height_) : 1.f;
+  ubo.viewProj = Mat4::perspective(kFovY, aspect, 0.5f, 900.f) *
+                Mat4::lookAt(camPos_, camTarget_, Vec3{0, 1, 0});
+  ubo.lightDir = Vec4{0.497f, 0.795f, 0.348f, 0};
+  ubo.cameraPos = Vec4{camPos_.x, camPos_.y, camPos_.z, 0};
+  ubo.fog = Vec4{0.62f, 0.72f, 0.86f, 0.0016f};
+  ubo.camFwd = Vec4{camFwd_.x, camFwd_.y, camFwd_.z, 0};
+  ubo.camRight = Vec4{camRight_.x, camRight_.y, camRight_.z, 0};
+  ubo.camUp = Vec4{camUp_.x, camUp_.y, camUp_.z, 0};
+  ubo.timePad = Vec4{totalTime_, kTanHalfFov, kTanHalfFov * aspect, 0};
+
+  uint32_t imageIndex = 0;
+  if (!renderer_.beginFrame(ubo, &imageIndex)) return;
+
+  renderer_.drawSky();
+  renderer_.drawMesh(worldMesh_, Mat4::identity(), Vec4{1, 1, 1, 1});
+
+  // Item boxes: hover + spin.
+  for (const auto& b : race_.track.itemBoxes) {
+    if (!b.available) continue;
+    float hover = 1.1f + 0.25f * std::sin(totalTime_ * 2.5f + b.s);
+    Mat4 model = Mat4::translation(b.pos + Vec3{0, hover, 0}) *
+                 Mat4::rotationY(totalTime_ * 1.5f);
+    renderer_.drawMesh(itemMesh_, model, Vec4{1, 1, 1, 1});
+  }
+
+  // Karts.
+  for (int i = 0; i < Race::kKarts; i++) {
+    const Kart& k = race_.karts[i];
+    Mat4 model = Mat4::translation(k.pos) * Mat4::rotationY(k.yaw);
+    renderer_.drawMesh(kartMesh_[i], model, Vec4{1, 1, 1, 1});
+  }
+
+  renderer_.endFrame(renderer_.currentFrame(), imageIndex);
+}
+
+// --------------------------------------------------------------------------
+// Post-step: audio events + HUD messages
+// --------------------------------------------------------------------------
+
+void Game::postStep() {
+  if (!audio_.ok() || muted_) return;
+
+  // Countdown beeps.
+  if (race_.isCountdown()) {
+    int c = int(std::ceil(race_.countdown));
+    if (c != lastCountdownInt_ && c >= 1 && c <= 3) {
+      lastCountdownInt_ = c;
+      audio_.playEvent(0);
+    }
+  } else if (race_.goFlash > 0.f && !goPlayed_) {
+    goPlayed_ = true;
+    audio_.playEvent(1);
+  }
+
+  // Finish fanfare.
+  if (race_.isFinished() && !finishedPlayed_) {
+    finishedPlayed_ = true;
+    audio_.playEvent(5);
+  }
+
+  // Lap messages (player kart).
+  int ld = race_.karts[race_.playerIdx].lapsDone;
+  if (ld != lastPlayerLaps_) {
+    lastPlayerLaps_ = ld;
+    if (race_.karts[race_.playerIdx].finished) {
+      hudMsg_ = "FINISH!";
+    } else if (ld + 1 == Race::kLaps) {
+      hudMsg_ = "FINAL LAP!";
+    } else {
+      char buf[32];
+      std::snprintf(buf, sizeof(buf), "LAP %d DONE", ld);
+      hudMsg_ = buf;
+    }
+    hudMsgT_ = 2.2f;
+    audio_.playEvent(3);
+  }
+
+  // Item pickup flash.
+  int li = race_.karts[race_.playerIdx].lastItem;
+  if (li != lastItem_) {
+    lastItem_ = li;
+    if (li >= 0) {
+      hudMsg_ = li == 0 ? "BOOST!" : (li == 1 ? "MEGA BOOST!" : "BOO!");
+      hudMsgT_ = 1.6f;
+      audio_.playEvent(2);
+    }
+  }
+
+  // Boost whoosh on boostTimer jumps.
+  float bt = race_.karts[race_.playerIdx].boostTimer;
+  if (bt > prevBoost_ + 0.05f) audio_.playEvent(4);
+  prevBoost_ = bt;
+}
+
+// --------------------------------------------------------------------------
+// HUD
+// --------------------------------------------------------------------------
+
+void Game::renderHUD() {
+  hud_.begin(int(width_), int(height_));
+  const Vec4 white{1, 1, 1, 1};
+  const Vec4 gold{0.95f, 0.80f, 0.30f, 1};
+  const Vec4 dim{0.75f, 0.78f, 0.82f, 1};
+
+  switch (state_) {
+    case kMenu: {
+      hud_.textCentered(float(width_) * 0.5f, 90.f, 6.0f, gold, "NITRO KART");
+      hud_.textCentered(float(width_) * 0.5f, 190.f, 2.0f, white,
+                        "A 3D KART RACER IN VULKAN");
+      if (std::sin(menuT_ * 3.f) > -0.4f) {
+        hud_.textCentered(float(width_) * 0.5f, 300.f, 2.5f, gold,
+                          "PRESS ENTER TO RACE");
+      }
+      float y = float(height_) - 150.f;
+      hud_.textCentered(float(width_) * 0.5f, y, 1.5f, dim,
+                        "W/S  THROTTLE + BRAKE    A/D  STEER");
+      hud_.textCentered(float(width_) * 0.5f, y + 24.f, 1.5f, dim,
+                        "HOLD BRAKE + STEER AT SPEED TO DRIFT (CHARGE BOOST)");
+      hud_.textCentered(float(width_) * 0.5f, y + 48.f, 1.5f, dim,
+                        "ENTER START   ESC QUIT   R RESTART   M MUTE");
+      break;
+    }
+    case kRacing: {
+      // Lap + position (top-left).
+      const Kart& p = race_.karts[race_.playerIdx];
+      hud_.textf(16, 12, 2.0f, white, "LAP %d/%d",
+                 std::min(p.lapsDone + 1, Race::kLaps), Race::kLaps);
+      hud_.textf(16, 40, 2.0f, white, "POS %d/%d", race_.playerPosition(),
+                 Race::kKarts);
+
+      // Time + best lap (top-right).
+      std::string timeStr = fmtTime(race_.time);
+      float tw = timeStr.size() * 9.f * 2.f;
+      hud_.text(float(width_) - tw - 16, 12, 2.0f, white, timeStr);
+      if (p.bestLap < 1e8f) {
+        std::string best = fmtTime(p.bestLap);
+        float bw = best.size() * 9.f * 1.5f;
+        hud_.textf(float(width_) - bw - 16, 44, 1.5f, dim, "BEST %s", best.c_str());
+      }
+
+      // Speed (bottom-left).
+      hud_.textf(16, float(height_) - 44, 2.0f, white, "%d KM/H",
+                 int(std::fabs(p.speed) * 3.6f));
+
+      // Countdown / GO / messages (center).
+      if (race_.isCountdown()) {
+        int c = int(std::ceil(race_.countdown));
+        hud_.textCentered(float(width_) * 0.5f, float(height_) * 0.30f, 8.0f,
+                          gold, std::to_string(c));
+      } else if (race_.goFlash > 0.f) {
+        hud_.textCentered(float(width_) * 0.5f, float(height_) * 0.30f, 6.0f,
+                          Vec4{0.3f, 0.9f, 0.4f, 1}, "GO!");
+      } else if (hudMsgT_ > 0.f) {
+        hud_.textCentered(float(width_) * 0.5f, float(height_) * 0.30f, 3.0f,
+                          gold, hudMsg_);
+        hudMsgT_ -= 1.f / 60.f;
+      }
+      if (p.boostTimer > 0.05f) {
+        hud_.textCentered(float(width_) * 0.5f, float(height_) - 60.f, 2.0f,
+                          Vec4{0.95f, 0.72f, 0.2f, 1}, "BOOST!");
+      } else if (p.slowTimer > 0.05f) {
+        hud_.textCentered(float(width_) * 0.5f, float(height_) - 60.f, 2.0f,
+                          Vec4{0.7f, 0.5f, 0.9f, 1}, "SLOWED!");
+      }
+      break;
+    }
+    case kPaused: {
+      hud_.rect(0, 0, float(width_), float(height_), Vec4{0.05f, 0.06f, 0.08f, 1});
+      hud_.textCentered(float(width_) * 0.5f, float(height_) * 0.35f, 5.0f,
+                        white, "PAUSED");
+      hud_.textCentered(float(width_) * 0.5f, float(height_) * 0.50f, 2.0f,
+                        dim, "ENTER / ESC  RESUME    R  RESTART");
+      break;
+    }
+    case kResults: {
+      hud_.rect(0, 0, float(width_), float(height_), Vec4{0.05f, 0.06f, 0.08f, 1});
+      hud_.textCentered(float(width_) * 0.5f, 80.f, 4.0f, gold, "RESULTS");
+      float y = float(height_) * 0.30f;
+      for (int i = 0; i < Race::kKarts; i++) {
+        const Kart& k = race_.karts[race_.standings[i]];
+        char line[80];
+        if (k.finished) {
+          std::snprintf(line, sizeof(line), "%d.  %-6s  %s", i + 1, k.name,
+                        fmtTime(k.finishTime).c_str());
+        } else {
+          std::snprintf(line, sizeof(line), "%d.  %-6s  LAP %d", i + 1, k.name,
+                        k.lapsDone);
+        }
+        hud_.textCentered(float(width_) * 0.5f, y + float(i) * 34.f, 2.0f,
+                          i == 0 ? Vec4{0.3f, 0.9f, 0.4f, 1} : white, line);
+      }
+      // Player place headline.
+      char headline[48];
+      std::snprintf(headline, sizeof(headline), "YOU FINISHED %d%s",
+                    race_.playerPosition(),
+                    race_.playerPosition() == 1 ? "ST!" : "TH!");
+      hud_.textCentered(float(width_) * 0.5f, float(height_) * 0.55f, 2.5f,
+                        gold, headline);
+      if (std::sin(totalTime_ * 3.f) > -0.4f) {
+        hud_.textCentered(float(width_) * 0.5f, float(height_) - 90.f, 2.0f,
+                          dim, "ENTER  RACE AGAIN     ESC  QUIT");
+      }
+      break;
+    }
+  }
+
+  // Minimap in every in-race state.
+  if (state_ != kMenu) renderMinimap(hud_);
+
+  renderer_.drawHud(hud_.quads);
+}
+
+void Game::renderMinimap(HudBatcher& hud) {
+  const float mw = 170.f, mh = 120.f;
+  float mx = float(width_) - mw - 14.f;
+  float my = float(height_) - mh - 14.f;
+  hud.rect(mx - 4, my - 4, mw + 8, mh + 8, Vec4{0.05f, 0.06f, 0.08f, 1});
+
+  float spanX = std::max(1.f, bMaxX_ - bMinX_);
+  float spanZ = std::max(1.f, bMaxZ_ - bMinZ_);
+  float s = std::min((mw - 8) / spanX, (mh - 8) / spanZ);
+  auto mapX = [&](float x) { return mx + 4 + (x - bMinX_) * s; };
+  auto mapZ = [&](float z) { return my + 4 + (z - bMinZ_) * s; };
+
+  // Road: dots along the centerline.
+  const Vec4 road{0.50f, 0.55f, 0.62f, 1};
+  for (size_t i = 0; i < race_.track.centerline.size(); i += 4) {
+    const auto& p = race_.track.centerline[i];
+    hud.rect(mapX(p.x) - 1, mapZ(p.z) - 1, 2, 2, road);
+  }
+
+  // Karts: player biggest.
+  for (int i = 0; i < Race::kKarts; i++) {
+    const Kart& k = race_.karts[i];
+    float r = i == race_.playerIdx ? 2.5f : 1.5f;
+    Vec4 c = i == race_.playerIdx ? Vec4{1, 0.4f, 0.35f, 1} : k.color;
+    hud.rect(mapX(k.pos.x) - r, mapZ(k.pos.z) - r, r * 2, r * 2, c);
+  }
+}
+
+} // namespace nk

@@ -1,74 +1,163 @@
 // main.cpp — NITRO KART entry point.
 //
-// v0 (bootstrap): opens a window, initializes the Vulkan renderer and runs
-// a clear-only frame loop to validate the toolchain. Game logic lands on
-// top of this in the next steps.
+// Modes:
+//   (default)      full game: menu -> race -> results
+//   --selftest     headless race simulation with assertions (CI/test mode)
+//   --auto         AI drives the player kart (smoke runs, screenshots)
+//   --seconds N    exit after N seconds of game time
+//   --validate     enable Vulkan validation layers
+//   --width/--height/--seed
 #include <SDL3/SDL.h>
-#include "engine/renderer.hpp"
+#include "game/game.hpp"
+#include "game/race.hpp"
+#include "game/track.hpp"
+#include "game/kart.hpp"
+#include "game/ai.hpp"
 
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
+#include <cmath>
 #include <string>
+
+namespace {
+
+// Headless race simulation: 4 AI-driven karts, 3 laps, 1/60 s ticks.
+// Asserts physics invariants every tick; exits 0 when everyone finishes.
+int runSelftest(uint64_t seed) {
+  using namespace nk;
+  Track tr = Track::build(Track::defaultControlPoints(), seed);
+  std::printf("[selftest] track: %d samples, %.1f m, halfWidth %.1f\n",
+              (int)tr.sampleCount, tr.totalLen, tr.halfWidth);
+  if (tr.totalLen < 200.f || tr.totalLen > 5000.f) {
+    std::printf("[selftest] FAIL: track length out of range\n");
+    return 1;
+  }
+
+  const char* names[4] = {"A1", "A2", "A3", "A4"};
+  const float skills[4] = {0.90f, 0.84f, 0.78f, 0.72f};
+  const float lats[4] = {-4.5f, -1.5f, 1.5f, 4.5f};
+
+  Kart karts[4];
+  AIController ais[4];
+  for (int i = 0; i < 4; i++) {
+    karts[i].id = i;
+    karts[i].name = names[i];
+    karts[i].reset(tr, 0.f, lats[i]);
+    ais[i].reset(skills[i], 0xA111CEu + uint64_t(i) * 7919u);
+  }
+
+  constexpr float dt = 1.f / 60.f;
+  constexpr int kMaxTicks = int(400.f / dt); // 400 s budget
+  int finished = 0;
+  for (int tick = 0; tick < kMaxTicks; tick++) {
+    float t = float(tick) * dt;
+    for (int i = 0; i < 4; i++) {
+      ais[i].update(karts[i], tr, t, karts[0].progress, 3);
+      karts[i].update(dt, tr, t, 3);
+
+      // Invariants.
+      if (!std::isfinite(karts[i].pos.x) || !std::isfinite(karts[i].pos.z) ||
+          !std::isfinite(karts[i].yaw) || !std::isfinite(karts[i].speed) ||
+          !std::isfinite(karts[i].progress)) {
+        std::printf("[selftest] FAIL: non-finite state, kart %d tick %d\n", i, tick);
+        return 1;
+      }
+      if (std::fabs(karts[i].speed) > 40.f) {
+        std::printf("[selftest] FAIL: speed %.2f > 40, kart %d tick %d\n",
+                    karts[i].speed, i, tick);
+        return 1;
+      }
+      if (karts[i].progress < -1e-3f || karts[i].progress >= tr.totalLen + 1e-3f) {
+        std::printf("[selftest] FAIL: progress %.2f out of [0,%.1f), kart %d\n",
+                    karts[i].progress, tr.totalLen, i);
+        return 1;
+      }
+      if (karts[i].lapsDone < 0 || karts[i].lapsDone > 3) {
+        std::printf("[selftest] FAIL: lapsDone %d, kart %d\n", karts[i].lapsDone, i);
+        return 1;
+      }
+      if (karts[i].lat > tr.halfWidth + 12.f) {
+        std::printf("[selftest] FAIL: lateral %.2f > %.2f, kart %d tick %d\n",
+                    karts[i].lat, tr.halfWidth + 12.f, i, tick);
+        return 1;
+      }
+    }
+    finished = 0;
+    for (int i = 0; i < 4; i++) finished += karts[i].finished ? 1 : 0;
+    if (finished == 4) break;
+  }
+
+  bool allFinished = finished == 4;
+  std::printf("[selftest] finished: %d/4 karts in %.1f s\n", finished,
+              float(tick) * dt);
+  for (int i = 0; i < 4; i++) {
+    std::printf("[selftest] %s: laps=%d best=%.2fs finish=%s\n", karts[i].name,
+                karts[i].lapsDone,
+                karts[i].bestLap < 1e8f ? karts[i].bestLap : -1.f,
+                karts[i].finished ? "yes" : "no");
+  }
+  std::printf("[selftest] %s\n", allFinished ? "PASS" : "FAIL (not all finished in 400s)");
+  return allFinished ? 0 : 1;
+}
+
+} // namespace
 
 int main(int argc, char** argv) {
   uint32_t width = 1280, height = 720;
   bool validation = false;
+  bool selftest = false;
+  bool autoDrive = false;
+  float maxSeconds = 0.f;
+  uint64_t seed = 0x1234;
+
   for (int i = 1; i < argc; i++) {
-    if (std::string(argv[i]) == "--validate") validation = true;
-    else if (std::string(argv[i]) == "--width" && i + 1 < argc) width = std::atoi(argv[++i]);
-    else if (std::string(argv[i]) == "--height" && i + 1 < argc) height = std::atoi(argv[++i]);
+    std::string a = argv[i];
+    if (a == "--selftest") selftest = true;
+    else if (a == "--auto") autoDrive = true;
+    else if (a == "--validate") validation = true;
+    else if (a == "--seconds" && i + 1 < argc) maxSeconds = std::atof(argv[++i]);
+    else if (a == "--width" && i + 1 < argc) width = uint32_t(std::atoi(argv[++i]));
+    else if (a == "--height" && i + 1 < argc) height = uint32_t(std::atoi(argv[++i]));
+    else if (a == "--seed" && i + 1 < argc) seed = std::strtoull(argv[++i], nullptr, 10);
+    else {
+      std::fprintf(stderr, "unknown flag: %s\n", argv[i]);
+      return 2;
+    }
   }
 
-  if (!SDL_Init(SDL_INIT_VIDEO)) {
+  if (selftest) return runSelftest(seed);
+
+  if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_EVENTS)) {
     std::fprintf(stderr, "SDL_Init failed: %s\n", SDL_GetError());
     return 1;
   }
 
-  SDL_Window* window = SDL_CreateWindow("NITRO KART", (int)width, (int)height, 0);
+  SDL_Window* window = SDL_CreateWindow("NITRO KART", int(width), int(height), 0);
   if (!window) {
     std::fprintf(stderr, "SDL_CreateWindow failed: %s\n", SDL_GetError());
     SDL_Quit();
     return 1;
   }
 
-  nk::Renderer renderer;
+  nk::Game game;
+  nk::GameOptions opts;
+  opts.autoDrive = autoDrive;
+  opts.validate = validation;
+  opts.seed = seed;
   std::string err;
-  if (!renderer.init(window, width, height, validation, &err)) {
-    std::fprintf(stderr, "Renderer init failed: %s\n", err.c_str());
+  if (!game.init(window, width, height, opts, &err)) {
+    std::fprintf(stderr, "Game init failed: %s\n", err.c_str());
     SDL_DestroyWindow(window);
     SDL_Quit();
     return 1;
   }
-  std::printf("[nitro-kart] renderer initialized OK (device: %s)\n", "see --validate output");
+  std::printf("[nitro-kart] initialized (%ux%u, %s drive)\n", width, height,
+              autoDrive ? "auto" : "manual");
 
-  // Bootstrap frame loop: clear color only, runs until window closed or 3s.
-  nk::SceneUBO ubo{};
-  uint64_t start = SDL_GetTicksNS();
-  bool running = true;
-  int frames = 0;
-  while (running && SDL_GetTicksNS() - start < 3'000'000'000ull) {
-    SDL_Event e;
-    while (SDL_PollEvent(&e)) {
-      if (e.type == SDL_EVENT_QUIT) running = false;
-      if (e.type == SDL_EVENT_KEY_DOWN && e.key.scancode == SDL_SCANCODE_ESCAPE)
-        running = false;
-    }
-    uint32_t imageIndex;
-    if (!renderer.beginFrame(ubo, &imageIndex)) {
-      std::fprintf(stderr, "beginFrame failed\n");
-      running = false;
-      break;
-    }
-    renderer.endFrame(renderer.currentFrame(), imageIndex);
-    frames++;
-    // small frame pacing so we don't spin the GPU
-    SDL_Delay(16);
-  }
-
-  std::printf("[nitro-kart] bootstrap frames rendered: %d\n", frames);
-  renderer.waitIdle();
-  renderer.shutdown();
+  game.run(maxSeconds);
+  game.shutdown();
   SDL_DestroyWindow(window);
   SDL_Quit();
-  return frames > 0 ? 0 : 1;
+  return 0;
 }

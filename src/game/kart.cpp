@@ -1,1 +1,133 @@
-// stub — implementation follows
+// kart.cpp — arcade kart physics.
+#include "kart.hpp"
+#include <cmath>
+#include <algorithm>
+
+namespace nk {
+
+void Kart::reset(const Track& track, float startS, float lateral) {
+  Vec3 c = track.pointAtS(startS);
+  Vec3 t = track.tangentAtS(startS);
+  Vec3 n{-t.z, 0, t.x};
+  pos = Vec3{c.x + n.x * lateral, 0, c.z + n.z * lateral};
+  yaw = std::atan2(t.z, t.x);
+  progress = std::fmod(startS, track.totalLen);
+  if (progress < 0) progress += track.totalLen;
+  lapsDone = 0;
+  finished = false;
+  finishTime = 0;
+  lapStartTime = 0;
+  lastLap = 0;
+  bestLap = 1e9f;
+  speed = 0;
+  throttle = brake = steer = 0;
+  boostTimer = slowTimer = driftCharge = respawnLock = 0;
+  drifting = false;
+  lastItem = -1;
+  lat = lateral;
+}
+
+void Kart::update(float dt, const Track& track, float raceTime, int targetLaps) {
+  // --- timers ---
+  boostTimer = std::max(0.f, boostTimer - dt);
+  slowTimer = std::max(0.f, slowTimer - dt);
+  if (respawnLock > 0) {
+    respawnLock -= dt;
+    throttle = brake = steer = 0;
+  }
+
+  // --- track context (before moving) ---
+  int ni = track.nearestIndex(pos);
+  lat = track.lateralDistance(pos, ni);
+  bool offroad = lat > track.halfWidth + 0.9f;
+
+  // --- effective speed limit ---
+  float maxS = maxSpeed * skill;
+  if (boostTimer > 0) maxS *= 1.38f;
+  if (slowTimer > 0) maxS *= 0.72f;
+  if (offroad) maxS *= 0.55f;
+
+  // --- throttle / brake ---
+  if (throttle > 0) {
+    float a = accel * (boostTimer > 0 ? 1.45f : 1.f) * (offroad ? 0.6f : 1.f);
+    speed += a * throttle * dt;
+  }
+  if (brake > 0) {
+    speed -= brakeDecel * brake * dt;
+  }
+  // coast drag when neither pressed
+  if (throttle <= 0 && brake <= 0) {
+    float drag = offroad ? 1.7f : 0.55f;
+    speed *= std::max(0.f, 1.f - drag * dt);
+    if (std::fabs(speed) < 0.4f) speed = 0;
+  }
+  // clamp
+  constexpr float kReverseMax = 6.f;
+  speed = std::clamp(speed, -kReverseMax, maxS);
+
+  // --- steering ---
+  float authority = std::clamp(std::fabs(speed) / 10.f, 0.f, 1.f);
+  if (speed < 0) authority = -authority;
+  yaw += steer * steerRate * authority * dt;
+  yaw = normalizeAngle(yaw);
+
+  // --- drift charge (brake + steer at speed) ---
+  bool wantDrift = brake > 0.4f && std::fabs(steer) > 0.4f &&
+                   std::fabs(speed) > 0.55f * maxSpeed;
+  if (wantDrift) {
+    drifting = true;
+    driftCharge = std::min(driftCharge + dt, 2.6f);
+  } else if (drifting) {
+    if (driftCharge >= 0.7f) {
+      boostTimer = std::max(boostTimer, 0.45f + driftCharge * 0.45f);
+    }
+    drifting = false;
+    driftCharge = 0;
+  }
+
+  // --- move ---
+  Vec3 f = forward();
+  pos += f * (speed * dt);
+
+  // --- project progress + lap logic ---
+  float newS = track.projectProgress(pos, progress);
+  float ds = newS - progress;
+  if (ds < -track.totalLen * 0.5f) {
+    // crossed the start line forwards -> lap complete
+    lapsDone++;
+    lastLap = raceTime - lapStartTime;
+    lapStartTime = raceTime;
+    if (lastLap > 0.5f && lastLap < bestLap) bestLap = lastLap;
+    if (lapsDone >= targetLaps && !finished) {
+      finished = true;
+      finishTime = raceTime;
+    }
+  } else if (ds > track.totalLen * 0.5f) {
+    // crossed backwards -> undo a lap
+    lapsDone--;
+    lapStartTime = raceTime;
+  }
+  progress = newS;
+
+  // --- boost pads ---
+  int ni2 = track.nearestIndex(pos);
+  lat = track.lateralDistance(pos, ni2);
+  if (track.onBoostPad(progress, lat) && boostTimer < 0.9f) {
+    boostTimer = std::max(boostTimer, 1.15f);
+  }
+
+  // --- respawn if way off track ---
+  if (lat > track.halfWidth + 9.f) {
+    Vec3 rp = track.pointAtS(progress);
+    Vec3 t = track.tangentAtS(progress);
+    pos = Vec3{rp.x, 0, rp.z};
+    yaw = std::atan2(t.z, t.x);
+    speed = 0;
+    boostTimer = 0;
+    driftCharge = 0;
+    drifting = false;
+    respawnLock = 0.7f;
+  }
+}
+
+} // namespace nk
