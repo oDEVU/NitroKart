@@ -612,6 +612,7 @@ bool VulkanContext::uploadImage(const void* data, uint32_t w, uint32_t h, VkForm
     vkDestroyBuffer(device_, staging, nullptr);
     return false;
   }
+  vkBindBufferMemory(device_, staging, stagingMem, 0);
   void* mapped = nullptr;
   if (vkMapMemory(device_, stagingMem, 0, size, 0, &mapped) != VK_SUCCESS) {
     vkFreeMemory(device_, stagingMem, nullptr);
@@ -741,6 +742,7 @@ bool VulkanContext::createVertexBuffer(const void* data, size_t size, VkBuffer* 
     vkDestroyBuffer(device_, staging, nullptr);
     return false;
   }
+  vkBindBufferMemory(device_, staging, stagingMem, 0);
   void* mapped = nullptr;
   if (vkMapMemory(device_, stagingMem, 0, size, 0, &mapped) != VK_SUCCESS) {
     vkFreeMemory(device_, stagingMem, nullptr);
