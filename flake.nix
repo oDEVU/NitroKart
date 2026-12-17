@@ -44,7 +44,7 @@
         stdenv.cc.cc.lib
       ];
     in
-    {
+    rec {
       devShells.${system}.default = pkgs.mkShell {
         packages = buildTools ++ libs ++ [ pkgs.glslang.bin ];
 
