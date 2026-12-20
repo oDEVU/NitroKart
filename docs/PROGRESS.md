@@ -169,3 +169,59 @@ Evidence: `--selftest` PASS (4/4 karts in 99.2 s at 150 km/h; mesh scan
 clean); `--validate --auto` clean (~74 fps); screenshot stats — top 40%
 mean (113,155,219) sky-blue / bottom 40% (42,47,41) ground-dark →
 upright frame; user visual confirmation ("looks cool").
+
+## 2026-12-20 — content pass: real models, stylized effects, terrain
+
+Branch `content-pass` (user request: real CC0 models, stylized graphics
+effects, simple ground elevation, hardware note in README).
+
+**Models (all CC0, embedded at build time):**
+
+- Kart: "Racing Kart" (Keith / Fertile Soil Productions, OpenGameArt) —
+  5,836 tris, 5 MTL materials. `tools/obj2h.cjs` (new, Node — same
+  sandbox pattern as spv2h.cjs) converts OBJ+MTL to an embedded C header
+  at 0.55 scale, wheels anchored at y=0. `Track::buildKartMesh` maps
+  materials to per-kart colours (body → kart colour, wheels → dark
+  rubber, chassis → steel, accent → model blue) and bakes a 180° yaw —
+  the model ships nose-toward -X; playtest caught "karts driving
+  backwards XD".
+- Scenery: Kenney 3D Nature Pack (CC0, license text vendored) — Tree_01/
+  02, Rock_1/3, Tall_Rock_1, Grass_01, Plant_2/3 replace the procedural
+  box-trees/box-rocks; ~42 trees + 26 rocks scattered on the terrain,
+  48 grass tufts/plants lining the trackside band.
+- Winding verified: OBJ face winding agrees with outward vertex normals
+  on 100% of faces (kart 5834/5836; nature models 100%) — compatible
+  with the engine's CCW-from-outside convention.
+- Assets tracked in git (nix's flake source copy only sees tracked
+  files — untracked assets broke the first build attempt).
+
+**Vertex format:** `Vertex` grew a `mat` float (40 → 44 bytes): a
+stylized material coefficient the fragment shader uses to scale a fresnel
+rim (0 = matte terrain/road, 0.55 = paint, 1 = polished metal). Pipeline
+vertex input extended to 4 attributes.
+
+**Effects (stylized — no shadows, no raytracing):**
+
+- Fresnel rim (Schlick, `pow(1-NdV, 3)`) scaled by `mat`: cool rim light
+  on kart paint/chrome at grazing angles.
+- Screen-space vignette: gentle corner darkening (`1 - 0.20·(r²/2)^2.5`),
+  applied in both scene and sky shaders; needed a new `screen` vec4 in
+  the SceneUBO (176 → 192 bytes, static_assert updated).
+- Distance fog: unchanged (already in v1).
+
+**Terrain elevation:** the flat ground quad became a tessellated grid
+(12 m cells, ~260 m margin): height = three sine waves (wavelengths
+~80–300 m, amplitude ≤ ~1.6 m) × smoothstep fade from the track
+centerline (flat inside 11 m, full waves past 40 m) − 2 cm under the
+road (no z-fighting). Smooth normals via central differences. Scenery
+planted at terrain height. Road/curbs/pads stay perfectly flat.
+
+**README:** "Ran on" hardware section (Ryzen 5 7600, 32 GB RAM, RX 7800
+XT 16 GB — the 16 GB card the game ran on), model credits, updated
+feature list. Screenshot refreshed (sky top / grass corners / vignette
+corners verified by pixel stats: top band (111,152,217), grass corner
+(51,96,51), sky corner darker than band mean → vignette active).
+
+Evidence: `nix build` green; `--selftest` PASS (world mesh 56,190 verts,
+kart meshes 17,514 verts each, 4/4 karts in 99.2 s); `--validate --auto`
+clean (~74.6 fps, no layer errors).

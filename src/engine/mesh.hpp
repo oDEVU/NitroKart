@@ -9,13 +9,30 @@
 
 namespace nk {
 
-// Scene vertex: 40 bytes, matches scene.vert layout.
+// Scene vertex: 44 bytes, matches scene.vert layout.
+// `mat` = stylized material coefficient (0 = matte paint/terrain, up to 1 =
+// polished metal); the fragment shader uses it to scale a fresnel rim so
+// kart paint/wheels catch light differently from road/grass.
 struct Vertex {
   float pos[3];
   float color[4];
   float normal[3];
+  float mat;
 };
-static_assert(sizeof(Vertex) == 40);
+static_assert(sizeof(Vertex) == 44);
+
+// Static mesh data embedded from an external (CC0) OBJ model at build time
+// (tools/obj2h.cjs). Indexed triangle soup; per-vertex material id selects
+// a colour from matColors (MTL Kd). See assets/README.md for sources.
+struct ModelData {
+  uint32_t nVerts, nTris, nMats;
+  const float* pos;            // nVerts * 3
+  const float* nrm;            // nVerts * 3, unit length
+  const unsigned char* matIds; // nVerts
+  const unsigned int* idx;     // nTris * 3
+  const char* const* matNames; // nMats
+  const float* matColors;      // nMats * 3
+};
 
 // HUD vertex: 40 bytes, matches hud.vert layout.
 struct HudVertex {
@@ -42,8 +59,8 @@ class MeshBuilder {
 public:
   std::vector<Vertex> verts;
 
-  void addVertex(Vec3 p, Vec4 c, Vec3 n) {
-    verts.push_back({{p.x, p.y, p.z}, {c.x, c.y, c.z, c.w}, {n.x, n.y, n.z}});
+  void addVertex(Vec3 p, Vec4 c, Vec3 n, float mat = 0.0f) {
+    verts.push_back({{p.x, p.y, p.z}, {c.x, c.y, c.z, c.w}, {n.x, n.y, n.z}, mat});
   }
 
   // Quad with one shared normal. Winding: (a,b,c),(a,c,d).

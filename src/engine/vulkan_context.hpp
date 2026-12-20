@@ -24,8 +24,9 @@ struct SceneUBO {
   Vec4 camRight;  // 16
   Vec4 camUp;     // 16
   Vec4 timePad;   // 16  x = time, y = tan(fovY/2), z = tan(fovY/2)*aspect
+  Vec4 screen;    // 16  x = width px, y = height px (screen-space vignette)
 };
-static_assert(sizeof(SceneUBO) == 176, "SceneUBO layout broken");
+static_assert(sizeof(SceneUBO) == 192, "SceneUBO layout broken");
 
 // Push constants for the scene pipeline (model + tint).
 struct DrawPush {

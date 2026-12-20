@@ -6,10 +6,12 @@
 layout(location = 0) in vec3 inPos;
 layout(location = 1) in vec4 inColor;
 layout(location = 2) in vec3 inNormal;
+layout(location = 3) in float inMat; // stylized material coeff (fresnel rim)
 
 layout(location = 0) out vec3 vColor;
 layout(location = 1) out vec3 vNormal;
 layout(location = 2) out vec3 vWorldPos;
+layout(location = 3) out float vMat;
 
 layout(binding = 0) uniform SceneUBO {
   mat4 viewProj;    // offset 0,  64 bytes
@@ -20,6 +22,7 @@ layout(binding = 0) uniform SceneUBO {
   vec4 camRight;    // offset 128
   vec4 camUp;       // offset 144
   vec4 timePad;     // offset 160, x = time, y = tan(fovY/2), z = tan(fovY/2)*aspect
+  vec4 screen;      // offset 176, x = width px, y = height px (vignette)
 } ubo;
 
 layout(push_constant) uniform Push {
@@ -32,5 +35,6 @@ void main() {
   vWorldPos = world.xyz;
   vColor = (inColor * push.tint).rgb;
   vNormal = mat3(push.model) * inNormal;
+  vMat = inMat;
   gl_Position = ubo.viewProj * world;
 }

@@ -42,6 +42,11 @@ struct Track {
   float projectProgress(const Vec3& pos, float prevProgress) const;
   // Lateral distance from the centerline at index i.
   float lateralDistance(const Vec3& pos, int i) const;
+
+  // Terrain height at (x, z): gentle sine-wave rolling, flattened inside
+  // the track corridor so the road stays level. Used to plant scenery and
+  // to tessellate the ground mesh.
+  float groundHeight(float x, float z) const;
   // Point on the centerline at arc length s (wraps).
   Vec3 pointAtS(float s) const;
   // Tangent (heading) at arc length s.

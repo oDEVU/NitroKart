@@ -9,7 +9,17 @@ for rendering and **SDL3** for windowing/input. Built to run on Linux
 ## Features
 
 - Full 3D rendered track (procedurally generated circuit with curbs,
-  boost pads, item boxes, trees, rocks and a start/finish banner)
+  boost pads, item boxes and a start/finish banner)
+- **Real 3D models** (CC0): the four karts use the "Racing Kart" model
+  (per-kart paint colour via material mapping); scenery uses Kenney's
+  3D Nature Pack (trees, rocks, grass tufts, plants) — embedded at build
+  time, sources + licenses in `assets/README.md`
+- **Gently rolling terrain**: the ground is a smooth noise grid that
+  stays flat in the track corridor and rolls gently outside it; scenery
+  is planted on the terrain height
+- Stylized graphics effects: distance fog, screen-space vignette and a
+  fresnel rim on kart paint/chrome (per-vertex material coefficient —
+  no shadows, no raytracing)
 - Arcade kart physics: acceleration, braking, reverse, speed-sensitive
   steering, drift-charging mini-turbo, off-road slowdown, respawn
 - 3 AI opponents that follow the racing line with skill-based rubber banding
@@ -90,15 +100,31 @@ src/
     game.*            top-level game loop, states, input, HUD drawing
 docs/
   PLAN.md PROGRESS.md DECISIONS.md TODO.md README.md
+assets/               CC0 3D models (kart + nature pack) + source/license notes
 shaders/              scene / sky / hud (GLSL -> SPIR-V at build time)
 tools/spv2h.cjs       SPIR-V -> C header generator
+tools/obj2h.cjs       OBJ(+MTL) -> embedded C header generator (models)
 ```
+
+## Ran on
+
+Developed, playtested and benchmarked on:
+
+- **CPU**: AMD Ryzen 5 7600 (6 cores / 12 threads)
+- **RAM**: 32 GB
+- **GPU**: AMD Radeon **RX 7800 XT (16 GB VRAM)** — the game ran on this
+  16 GB card (Mesa/RADV), ~75 fps at 1280×720 with validation layers on.
+  The machine also carries an AMD integrated GPU (Raphael-class).
+- **OS**: NixOS (flake devshell; see `flake.nix`)
+
+The whole scene (terrain, scenery, karts, HUD) fits in well under 100 MB
+of GPU memory — the 16 GB card runs it with miles of headroom.
 
 ## Credits & authorship
 
-This project was built **end-to-end by an AI coding agent** — no
-human-written code and no external assets (track, karts, scenery, HUD
-font and audio are all generated in code):
+This project was built **end-to-end by an AI coding agent** — all code
+is agent-written (track spline, kart physics, AI, race states, HUD,
+procedural audio, engine):
 
 - **Agent**: an OpenCode session on a NixOS workstation, powered by the
   **Qwen4-35B-A3B** model (Strata, local inference). Git commits are
@@ -109,7 +135,16 @@ font and audio are all generated in code):
   (startup segfaults, sync bugs, a validation-layer campaign, and the
   OpenGL→Vulkan coordinate-system fixes), documentation and this file.
 - **Human role**: project direction, feature requests and playtesting —
-  playtesting caught the upside-down scene, the missing ground and the
-  start-area grandstands; all fixed the same day.
+  playtesting caught the upside-down scene, the missing ground, the
+  start-area grandstands and the backwards-driving kart model; all fixed
+  the same day.
+
+**External assets** (all CC0 — details in `assets/README.md`):
+
+- *Racing Kart* by Keith (Fertile Soil Productions), OpenGameArt — the
+  four kart models.
+- *3D Nature Pack* by Kenney (www.kenney.nl), OpenGameArt — trees, rocks,
+  grass tufts and plants. (Kenney: "Credit Kenney or www.kenney.nl would
+  be nice but is not mandatory" — credited anyway.)
 
 See `docs/` for the design plan, progress log and decision record.

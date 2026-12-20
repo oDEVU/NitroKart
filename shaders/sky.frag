@@ -14,6 +14,7 @@ layout(binding = 0) uniform SceneUBO {
   vec4 camRight;
   vec4 camUp;
   vec4 timePad; // x = time, y = tan(fovY/2), z = tan(fovY/2)*aspect
+  vec4 screen;  // x = width px, y = height px (vignette)
 } ubo;
 
 layout(location = 0) out vec4 outColor;
@@ -42,6 +43,13 @@ void main() {
   float s = max(dot(rd, ubo.lightDir.xyz), 0.0);
   col += vec3(1.00, 0.95, 0.70) * pow(s, 350.0) * 1.2;  // sun disc
   col += vec3(1.00, 0.85, 0.55) * pow(s, 10.0) * 0.18;  // halo
+
+  // Same gentle vignette as the scene pass, so sky and geometry darken
+  // consistently toward the corners.
+  vec2 sc = gl_FragCoord.xy / ubo.screen.xy;
+  vec2 d2 = sc * 2.0 - 1.0;
+  float vig = 1.0 - 0.20 * pow(dot(d2, d2) * 0.5, 2.5);
+  col *= vig;
 
   outColor = vec4(col, 1.0);
 }

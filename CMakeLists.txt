@@ -72,6 +72,38 @@ add_shader_pair(sky)
 add_shader_pair(hud)
 
 # ---------------------------------------------------------------------------
+# Embedded models: OBJ(+MTL) -> C header via tools/obj2h.cjs
+# All assets are CC0 — sources and licenses in assets/README.md.
+# add_model(<name> <asset-relative.obj> [extra obj2h flags...])
+# ---------------------------------------------------------------------------
+set(ASSET_DIR ${CMAKE_SOURCE_DIR}/assets)
+function(add_model NAME OBJ)
+  set(OBJ_SRC ${ASSET_DIR}/${OBJ})
+  set(HDR ${GEN_DIR}/${NAME}.h)
+  add_custom_command(
+    OUTPUT ${HDR}
+    COMMAND ${NODE_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tools/obj2h.cjs
+            ${OBJ_SRC} ${HDR} ${NAME} ${ARGN}
+    DEPENDS ${OBJ_SRC} ${CMAKE_SOURCE_DIR}/tools/obj2h.cjs
+    COMMENT "Generating ${NAME}.h"
+  )
+  add_custom_target(models_${NAME} DEPENDS ${HDR})
+endfunction()
+
+# Kart: 0.55 scale, wheels anchored at y=0 (lift = 0.31 * 0.55).
+add_model(kart_model kart/kart.obj --scale 0.55 --lift 0.1705)
+# Trees: model base sits at y=-0.5 (root flare) -> lift to ground level.
+add_model(tree_model_1 nature/Tree_01.obj --lift 0.5)
+add_model(tree_model_2 nature/Tree_02.obj --lift 0.5)
+# Rocks / grass / plants: bases already at y=0.
+add_model(rock_model_1 nature/Rock_1_01.obj)
+add_model(rock_model_3 nature/Rock_3_01.obj)
+add_model(tallrock_model nature/Tall_Rock_1_01.obj)
+add_model(grass_model nature/Grass_01.obj)
+add_model(plant_model_2 nature/Plant_2_01.obj)
+add_model(plant_model_3 nature/Plant_3_01.obj)
+
+# ---------------------------------------------------------------------------
 # Executable
 # ---------------------------------------------------------------------------
 add_executable(nitro-kart
@@ -93,7 +125,11 @@ target_include_directories(nitro-kart PRIVATE
   ${GEN_DIR}
 )
 
-add_dependencies(nitro-kart shaders_scene shaders_sky shaders_hud)
+add_dependencies(nitro-kart
+  shaders_scene shaders_sky shaders_hud
+  models_kart_model models_tree_model_1 models_tree_model_2
+  models_rock_model_1 models_rock_model_3 models_tallrock_model
+  models_grass_model models_plant_model_2 models_plant_model_3)
 
 target_link_libraries(nitro-kart PRIVATE
   Vulkan::Vulkan

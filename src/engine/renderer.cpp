@@ -179,18 +179,20 @@ bool Renderer::createPipelines(std::string* err) {
   sceneBinding.binding = 0;
   sceneBinding.stride = sizeof(Vertex);
   sceneBinding.inputRate = VK_VERTEX_INPUT_RATE_VERTEX;
-  VkVertexInputAttributeDescription sceneAttrs[3] = {};
+  VkVertexInputAttributeDescription sceneAttrs[4] = {};
   sceneAttrs[0].location = 0; sceneAttrs[0].binding = 0;
   sceneAttrs[0].format = VK_FORMAT_R32G32B32_SFLOAT; sceneAttrs[0].offset = 0;
   sceneAttrs[1].location = 1; sceneAttrs[1].binding = 0;
   sceneAttrs[1].format = VK_FORMAT_R32G32B32A32_SFLOAT; sceneAttrs[1].offset = 12;
   sceneAttrs[2].location = 2; sceneAttrs[2].binding = 0;
   sceneAttrs[2].format = VK_FORMAT_R32G32B32_SFLOAT; sceneAttrs[2].offset = 28;
+  sceneAttrs[3].location = 3; sceneAttrs[3].binding = 0;
+  sceneAttrs[3].format = VK_FORMAT_R32_SFLOAT; sceneAttrs[3].offset = 36;
   VkPipelineVertexInputStateCreateInfo sceneVI{};
   sceneVI.sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO;
   sceneVI.vertexBindingDescriptionCount = 1;
   sceneVI.pVertexBindingDescriptions = &sceneBinding;
-  sceneVI.vertexAttributeDescriptionCount = 3;
+  sceneVI.vertexAttributeDescriptionCount = 4;
   sceneVI.pVertexAttributeDescriptions = sceneAttrs;
 
   // hud vertex input

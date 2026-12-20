@@ -2,6 +2,18 @@
 #include "track.hpp"
 #include <cmath>
 #include <algorithm>
+#include <cstring>
+// Embedded CC0 models (generated at build time by tools/obj2h.cjs;
+// sources + licenses in assets/README.md).
+#include "kart_model.h"
+#include "tree_model_1.h"
+#include "tree_model_2.h"
+#include "rock_model_1.h"
+#include "rock_model_3.h"
+#include "tallrock_model.h"
+#include "grass_model.h"
+#include "plant_model_2.h"
+#include "plant_model_3.h"
 
 namespace nk {
 
@@ -33,6 +45,26 @@ static Vec3 catmullClosed(const std::vector<Vec3>& pts, float u) {
                 (2 * p0.z - 5 * p1.z + 4 * p2.z - p3.z) * t2 +
                 (-p0.z + 3 * p1.z - 3 * p2.z + p3.z) * t3);
   return r;
+}
+
+// Append an embedded CC0 model (see assets/README.md) into a MeshBuilder at
+// world position `p`, yaw-rotated by `rot`. Colours come from the model's
+// MTL palette; normals rotate with the model. Material coeff stays 0
+// (matte) — vegetation/rocks don't catch the fresnel rim.
+static void addModelAt(MeshBuilder& mb, const ModelData& m, Vec3 p, float rot) {
+  Mat4 R = Mat4::rotationY(rot);
+  mb.verts.reserve(mb.verts.size() + m.nTris * 3);
+  for (uint32_t t = 0; t < m.nTris; t++) {
+    for (int k = 0; k < 3; k++) {
+      uint32_t vi = m.idx[t * 3 + k];
+      Vec3 local{m.pos[vi * 3], m.pos[vi * 3 + 1], m.pos[vi * 3 + 2]};
+      Vec3 nrm{m.nrm[vi * 3], m.nrm[vi * 3 + 1], m.nrm[vi * 3 + 2]};
+      int mid = m.matIds[vi];
+      Vec4 col{m.matColors[mid * 3], m.matColors[mid * 3 + 1],
+               m.matColors[mid * 3 + 2], 1};
+      mb.addVertex(p + R.transformDir(local), col, R.transformDir(nrm));
+    }
+  }
 }
 
 Track Track::build(const std::vector<Vec3>& controlPoints, uint64_t seed) {
@@ -84,20 +116,45 @@ Track Track::build(const std::vector<Vec3>& controlPoints, uint64_t seed) {
     minZ = std::min(minZ, p.z); maxZ = std::max(maxZ, p.z);
   }
 
-  // --- ground plane (grass) ---
-  // v1 had no ground at all: the track floated on sky colour. One big quad
-  // under everything fixes that. It sits 2 cm below the road/curbs/pads (no
-  // z-fighting), and distance fog blends its far edge into the horizon
-  // colour, so the plane edge is never visible.
+  // --- ground: gently rolling terrain ---
+  // v1 was one flat grass quad (and before that, no ground at all). Now a
+  // tessellated grid: height = three smooth sine waves, faded to flat
+  // inside the track corridor (11 m -> 40 m from the centerline) so the
+  // road stays perfectly level. Where terrain meets the road it sits 2 cm
+  // below (no z-fighting). Smooth normals from central differences; the
+  // outer edge blends into the horizon colour via distance fog.
   {
-    float cx = (minX + maxX) * 0.5f, cz = (minZ + maxZ) * 0.5f;
-    float half = std::max(maxX - minX, maxZ - minZ) * 0.5f + 1000.0f;
-    const float gy = -0.02f;
+    const float MARGIN = 260.0f, CELL = 12.0f, EPS = 1.0f;
+    float x0 = minX - MARGIN, z0 = minZ - MARGIN;
+    int nx = (int)std::ceil((maxX + MARGIN - x0) / CELL);
+    int nz = (int)std::ceil((maxZ + MARGIN - z0) / CELL);
     const Vec4 grass{0.15f, 0.40f, 0.18f, 1};
-    Vec3 p0{cx - half, gy, cz - half}, p1{cx + half, gy, cz - half},
-        p2{cx + half, gy, cz + half}, p3{cx - half, gy, cz + half};
-    // winding: up-normal, same (a,b,c,d) pattern as the road quads
-    mb.addQuad(p0, p3, p2, p1, Vec3{0, 1, 0}, grass);
+    auto gh = [&](float x, float z) { return tr.groundHeight(x, z); };
+    auto nAt = [&](float x, float z) {
+      float dhdx = (gh(x + EPS, z) - gh(x - EPS, z)) / (2 * EPS);
+      float dhdz = (gh(x, z + EPS) - gh(x, z - EPS)) / (2 * EPS);
+      return Vec3{-dhdx, 1.0f, -dhdz}.normalized();
+    };
+    std::vector<float> h((nx + 1) * (nz + 1));
+    std::vector<Vec3> n((nx + 1) * (nz + 1));
+    for (int iz = 0; iz <= nz; iz++) {
+      for (int ix = 0; ix <= nx; ix++) {
+        float x = x0 + ix * CELL, z = z0 + iz * CELL;
+        h[iz * (nx + 1) + ix] = gh(x, z);
+        n[iz * (nx + 1) + ix] = nAt(x, z);
+      }
+    }
+    // Quads, winding (d,c,b,a) -> up-normal (verified against road quads).
+    for (int iz = 0; iz < nz; iz++) {
+      for (int ix = 0; ix < nx; ix++) {
+        float x = x0 + ix * CELL, z = z0 + iz * CELL;
+        int i00 = iz * (nx + 1) + ix, i10 = i00 + 1,
+            i01 = i00 + nx + 1, i11 = i01 + 1;
+        Vec3 A{x, h[i00], z}, B{x + CELL, h[i10], z},
+            C{x + CELL, h[i11], z + CELL}, D{x, h[i01], z + CELL};
+        mb.addQuadSmooth(D, C, B, A, n[i01], n[i11], n[i10], n[i00], grass);
+      }
+    }
   }
 
   // --- road ---
@@ -190,7 +247,11 @@ Track Track::build(const std::vector<Vec3>& controlPoints, uint64_t seed) {
   //  the start line straddled s=0 and read as confusing walls blocking the
   //  start view. Scenery is now: grass + trees + rocks. See docs/PROGRESS.md.)
 
-  // --- scenery: trees & rocks outside the track ---
+  // --- scenery: trees, rocks, grass tufts & plants (real CC0 models) ---
+  // v1 used procedural box-trees and box-rocks; the content pass replaces
+  // them with embedded models (Kenney 3D Nature Pack — see
+  // assets/README.md). Everything is planted on the terrain height, so
+  // scenery follows the gentle ground elevation.
   {
     Rng rng(seed);
     float margin = 55.0f;
@@ -198,33 +259,42 @@ Track Track::build(const std::vector<Vec3>& controlPoints, uint64_t seed) {
       int idx = tr.nearestIndex(p);
       return tr.lateralDistance(p, idx) > tr.halfWidth + 7.0f;
     };
-    // trees
+    // trees: alternate Tree_01 / Tree_02, random yaw
     int placed = 0, tries = 0;
     while (placed < 42 && tries < 400) {
       tries++;
       Vec3 p{rng.range(minX - margin, maxX + margin), 0, rng.range(minZ - margin, maxZ + margin)};
       if (!farEnough(p)) continue;
-      float trunkH = rng.range(1.0f, 1.6f);
-      mb.addBox(p + Vec3{0, trunkH * 0.5f, 0}, Vec3{0.16f, trunkH * 0.5f, 0.16f},
-                Vec4{0.32f, 0.20f, 0.10f, 1});
-      float r = rng.range(1.4f, 2.2f);
-      float h = rng.range(2.6f, 4.2f);
-      Vec4 green{rng.range(0.14f, 0.22f), rng.range(0.42f, 0.55f), rng.range(0.16f, 0.24f), 1};
-      mb.addCone(p + Vec3{0, trunkH, 0}, r, h, Vec3{0, 1, 0}, green, 7);
+      float y = tr.groundHeight(p.x, p.z);
+      const ModelData& m = (placed % 2) ? tree_model_2 : tree_model_1;
+      addModelAt(mb, m, Vec3{p.x, y, p.z}, rng.range(0.0f, 2.0f * kPi));
       placed++;
     }
-    // rocks
+    // rocks: three shapes (small, medium, tall)
     placed = 0; tries = 0;
     while (placed < 26 && tries < 300) {
       tries++;
       Vec3 p{rng.range(minX - margin, maxX + margin), 0, rng.range(minZ - margin, maxZ + margin)};
       if (!farEnough(p)) continue;
-      float rx = rng.range(0.4f, 1.1f), ry = rng.range(0.3f, 0.7f), rz = rng.range(0.4f, 1.0f);
-      float a = rng.range(0, 2 * kPi), b = rng.range(-0.4f, 0.4f);
-      Mat4 rot = Mat4::rotationY(a) * Mat4::rotationX(b);
-      float shade = rng.range(0.34f, 0.46f);
-      mb.addBox(p + Vec3{0, ry * 0.5f, 0}, Vec3{rx, ry * 0.5f, rz},
-                Vec4{shade, shade, shade * 1.05f, 1}, rot);
+      float y = tr.groundHeight(p.x, p.z);
+      const ModelData& m = (placed % 3 == 0) ? rock_model_1
+                         : (placed % 3 == 1) ? rock_model_3 : tallrock_model;
+      addModelAt(mb, m, Vec3{p.x, y, p.z}, rng.range(0.0f, 2.0f * kPi));
+      placed++;
+    }
+    // grass tufts + plants: line the trackside band (flat corridor, so
+    // they sit right at the edge of the rolling terrain)
+    placed = 0; tries = 0;
+    while (placed < 48 && tries < 600) {
+      tries++;
+      Vec3 p{rng.range(minX - margin, maxX + margin), 0, rng.range(minZ - margin, maxZ + margin)};
+      int idx = tr.nearestIndex(p);
+      float lat = tr.lateralDistance(p, idx);
+      if (lat < tr.halfWidth + 1.5f || lat > tr.halfWidth + 40.0f) continue;
+      float y = tr.groundHeight(p.x, p.z);
+      const ModelData& m = (placed % 3 == 2) ? plant_model_2
+                         : (placed % 3 == 0) ? plant_model_3 : grass_model;
+      addModelAt(mb, m, Vec3{p.x, y, p.z}, rng.range(0.0f, 2.0f * kPi));
       placed++;
     }
   }
@@ -266,6 +336,20 @@ float Track::lateralDistance(const Vec3& pos, int i) const {
   float dx = pos.x - centerline[i].x;
   float dz = pos.z - centerline[i].z;
   return std::sqrt(dx * dx + dz * dz);
+}
+
+float Track::groundHeight(float x, float z) const {
+  // Gentle rolling terrain: three sine waves (wavelengths ~80-300 m,
+  // amplitude <= ~1.6 m), faded to flat inside the track corridor so the
+  // road stays perfectly level. The -0.02 keeps the terrain 2 cm below
+  // the road surface where they meet (no z-fighting).
+  float dt = lateralDistance(Vec3{x, 0, z}, nearestIndex(Vec3{x, 0, z}));
+  float t = std::clamp((dt - 11.0f) / 29.0f, 0.0f, 1.0f);
+  float fade = t * t * (3.0f - 2.0f * t); // smoothstep
+  float w = 0.90f * std::sin(x * 0.011f + 1.3f) * std::cos(z * 0.013f) +
+            0.50f * std::sin((x + z) * 0.007f + 0.8f) +
+            0.25f * std::cos(x * 0.023f - z * 0.017f);
+  return w * fade - 0.02f;
 }
 
 Vec3 Track::pointAtS(float s) const {
@@ -338,7 +422,8 @@ void Track::updateItems(float dt) {
 
 std::vector<Vertex> Track::buildKartMesh(Vec4 color) {
   MeshBuilder mb;
-  // shadow (fake, opaque dark quad slightly above ground)
+  // shadow (fake, opaque dark quad slightly above ground — kept from v1;
+  // the model has no shadow of its own)
   {
     Vec4 shadow{0.04f, 0.04f, 0.05f, 1};
     Vec3 a{-1.05f, 0.035f, -0.62f}, b{-1.05f, 0.035f, 0.62f};
@@ -346,19 +431,50 @@ std::vector<Vertex> Track::buildKartMesh(Vec4 color) {
     // winding for up-normal: (a,b,c,d) pattern like road quads
     mb.addQuad(a, b, c, d, Vec3{0, 1, 0}, shadow);
   }
-  // body
-  mb.addBox(Vec3{0, 0.42f, 0}, Vec3{0.95f, 0.22f, 0.5f}, color);
-  // spoiler (darker shade)
-  Vec4 dark{color.x * 0.55f, color.y * 0.55f, color.z * 0.55f, 1};
-  mb.addBox(Vec3{-0.88f, 0.66f, 0}, Vec3{0.07f, 0.16f, 0.46f}, dark);
-  // driver head (white helmet)
-  mb.addBox(Vec3{0.05f, 0.88f, 0}, Vec3{0.17f, 0.17f, 0.17f}, Vec4{0.88f, 0.88f, 0.9f, 1});
-  // wheels: cylinders along Z (axle), 4 corners
-  Vec4 tire{0.10f, 0.10f, 0.11f, 1};
-  Vec3 axleZ{0, 0, 1};
-  for (float sx : {-0.62f, 0.62f}) {
-    for (float sz : {-0.55f, 0.55f}) {
-      mb.addCylinder(Vec3{sx, 0.32f, sz}, 0.32f, 0.13f, axleZ, tire, 10);
+  // Real kart: "Racing Kart" (CC0 — see assets/README.md), embedded at
+  // 0.55 scale with the wheels touching y=0. The model ships nose-toward
+  // -X (playtest: karts drove backwards), so a 180° yaw is baked in here;
+  // the game then rotates by kart yaw and the nose leads. Material roles,
+  // by MTL name:
+  //   Grey_-_40  body paint     -> kart colour          (fresnel 0.55)
+  //   Grey_-_20  wing/seat trim -> darker shade         (fresnel 0.50)
+  //   Grey_-_60  chassis metal  -> grey steel           (fresnel 0.80)
+  //   Grey_-_80  wheels & hubs  -> dark rubber/steel    (fresnel 1.00)
+  //   Blue       accent stripe  -> kept from the model  (fresnel 0.55)
+  const ModelData& m = kart_model;
+  auto matId = [&](const char* name) -> int {
+    for (uint32_t i = 0; i < m.nMats; i++)
+      if (std::strcmp(m.matNames[i], name) == 0) return (int)i;
+    return -1;
+  };
+  const int iBody = matId("Grey_-_40"), iWing = matId("Grey_-_20"),
+            iChassis = matId("Grey_-_60"), iWheel = matId("Grey_-_80");
+  const Vec4 tire{0.12f, 0.12f, 0.14f, 1};
+  const Vec4 steel{0.33f, 0.34f, 0.38f, 1};
+  const Mat4 face = Mat4::rotationY(kPi); // model faces -X; flip to +X
+  for (uint32_t t = 0; t < m.nTris; t++) {
+    for (int k = 0; k < 3; k++) {
+      uint32_t vi = m.idx[t * 3 + k];
+      int mid = m.matIds[vi];
+      Vec4 col;
+      float mat;
+      if (mid == iWheel) {
+        col = tire; mat = 1.0f;
+      } else if (mid == iChassis) {
+        col = steel; mat = 0.8f;
+      } else if (mid == iBody) {
+        col = color; mat = 0.55f;
+      } else if (mid == iWing) {
+        col = Vec4{color.x * 0.5f, color.y * 0.5f, color.z * 0.5f, 1};
+        mat = 0.5f;
+      } else { // accent (Blue) — straight from the model palette
+        col = Vec4{m.matColors[mid * 3], m.matColors[mid * 3 + 1],
+                   m.matColors[mid * 3 + 2], 1};
+        mat = 0.55f;
+      }
+      Vec3 p{m.pos[vi * 3], m.pos[vi * 3 + 1], m.pos[vi * 3 + 2]};
+      Vec3 n{m.nrm[vi * 3], m.nrm[vi * 3 + 1], m.nrm[vi * 3 + 2]};
+      mb.addVertex(face.transformDir(p), col, face.transformDir(n), mat);
     }
   }
   return mb.verts;

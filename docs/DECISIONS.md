@@ -73,3 +73,40 @@ Design decisions and rationale (append-only).
    constructs karts from the default, so the two must stay in sync
    (caught by identical lap times on the first attempt). Boost remains
    an overshoot on top (×1.38), per arcade convention.
+
+## 2026-12-20 — content pass: models, effects, terrain
+
+8. **Models embedded, not loaded at runtime.** The repo's principle has
+   been "no external assets"; real CC0 models are converted to C headers
+   at build time (`tools/obj2h.cjs`, Node — same toolchain/sandbox as
+   spv2h.cjs). Keeps the build hermetic, the selftest headless, and the
+   game a single binary. Source OBJ/MTL files stay in `assets/` (tracked
+   in git — nix's flake source copy only includes tracked files) with
+   full source/license provenance in `assets/README.md`.
+9. **Per-kart colour via material mapping, not tinting.** The kart model
+   has 5 MTL materials; `buildKartMesh` maps them by name (body paint →
+   kart colour, wheels → dark rubber, chassis → steel, accent → model
+   blue) with per-material fresnel coefficients. A whole-mesh tint
+   uniform would colour the tires too.
+10. **`mat` as a 4th vertex attribute (40 → 44-byte Vertex).** Fresnel
+    needs a per-material strength; a dedicated float attribute is honest
+    and cheap (one more VkVertexInputAttributeDescription). Alternatives
+    rejected: packing into color.w (alpha is conceptually taken; fragile)
+    or a second material uniform per draw (karts already share one
+    pipeline; per-draw uniforms would need pipeline variants).
+11. **Vignette in screen space via a `screen` UBO vec4.** The SceneUBO's
+    `timePad.w` was free, but deriving resolution from tan-fov ratios was
+    opaque; an explicit width/height vec4 (176 → 192 bytes, assert
+    updated) is clearer. Applied in both scene and sky shaders so corners
+    darken consistently.
+12. **Terrain: flat corridor, rolling outskirts.** Elevation only makes
+    sense if the racing surface stays level: three sine waves faded by
+    smoothstep(distance-to-centerline) — flat inside 11 m, full waves
+    past 40 m, −2 cm below the road where they meet (no z-fighting).
+    12 m cells + central-difference smooth normals keep the mesh modest
+    (~11 k quads) and the hills gentle (≤ ~1.6 m).
+13. **Kart model orientation is data, not assumption.** The Racing Kart
+    OBJ ships nose-toward −X (the dark material I first read as a rear
+    wing is actually front trim). Playtest ("driving backwards XD")
+    settled it: `buildKartMesh` bakes a 180° yaw. Lesson: verify mesh
+    orientation empirically, not by inference from material names.
