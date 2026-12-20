@@ -77,6 +77,29 @@ Track Track::build(const std::vector<Vec3>& controlPoints, uint64_t seed) {
 
   MeshBuilder mb;
 
+  // --- track bounding box (ground plane + scenery placement) ---
+  float minX = 1e9, maxX = -1e9, minZ = 1e9, maxZ = -1e9;
+  for (const auto& p : tr.centerline) {
+    minX = std::min(minX, p.x); maxX = std::max(maxX, p.x);
+    minZ = std::min(minZ, p.z); maxZ = std::max(maxZ, p.z);
+  }
+
+  // --- ground plane (grass) ---
+  // v1 had no ground at all: the track floated on sky colour. One big quad
+  // under everything fixes that. It sits 2 cm below the road/curbs/pads (no
+  // z-fighting), and distance fog blends its far edge into the horizon
+  // colour, so the plane edge is never visible.
+  {
+    float cx = (minX + maxX) * 0.5f, cz = (minZ + maxZ) * 0.5f;
+    float half = std::max(maxX - minX, maxZ - minZ) * 0.5f + 1000.0f;
+    const float gy = -0.02f;
+    const Vec4 grass{0.15f, 0.40f, 0.18f, 1};
+    Vec3 p0{cx - half, gy, cz - half}, p1{cx + half, gy, cz - half},
+        p2{cx + half, gy, cz + half}, p3{cx - half, gy, cz + half};
+    // winding: up-normal, same (a,b,c,d) pattern as the road quads
+    mb.addQuad(p0, p3, p2, p1, Vec3{0, 1, 0}, grass);
+  }
+
   // --- road ---
   const Vec4 asphalt{0.13f, 0.13f, 0.16f, 1};
   const Vec4 asphaltAlt{0.16f, 0.16f, 0.19f, 1};
@@ -163,36 +186,13 @@ Track Track::build(const std::vector<Vec3>& controlPoints, uint64_t seed) {
     }
   }
 
-  // --- grandstands near the start ---
-  {
-    Vec4 standCol{0.55f, 0.35f, 0.55f, 1};
-    Vec4 standCol2{0.35f, 0.55f, 0.35f, 1};
-    for (float sOff : {25.0f, -25.0f}) {
-      Vec3 c = tr.pointAtS(std::fmod(sOff + tr.totalLen, tr.totalLen));
-      Vec3 t = tr.tangentAtS(std::fmod(sOff + tr.totalLen, tr.totalLen));
-      Vec3 n{-t.z, 0, t.x};
-      // stands on both sides, long axis along tangent
-      Mat4 rot;
-      rot.m[0] = t.x; rot.m[1] = t.y; rot.m[2] = t.z;
-      rot.m[4] = 0;   rot.m[5] = 1;   rot.m[6] = 0;
-      rot.m[8] = n.x; rot.m[9] = n.y; rot.m[10] = n.z;
-      rot.m[15] = 1;
-      Vec3 baseL = c + n * (tr.halfWidth + 9.0f);
-      Vec3 baseR = c - n * (tr.halfWidth + 9.0f);
-      mb.addBox(baseL + Vec3{0, 2.2f, 0}, Vec3{26, 2.2f, 4}, standCol, rot);
-      mb.addBox(baseR + Vec3{0, 2.2f, 0}, Vec3{26, 2.2f, 4}, standCol2, rot);
-    }
-  }
+  // (Grandstands removed 2026-12-20: the 52 m purple/green slabs flanking
+  //  the start line straddled s=0 and read as confusing walls blocking the
+  //  start view. Scenery is now: grass + trees + rocks. See docs/PROGRESS.md.)
 
   // --- scenery: trees & rocks outside the track ---
   {
     Rng rng(seed);
-    // bounding box of the track
-    float minX = 1e9, maxX = -1e9, minZ = 1e9, maxZ = -1e9;
-    for (auto& p : tr.centerline) {
-      minX = std::min(minX, p.x); maxX = std::max(maxX, p.x);
-      minZ = std::min(minZ, p.z); maxZ = std::max(maxZ, p.z);
-    }
     float margin = 55.0f;
     auto farEnough = [&](Vec3 p) {
       int idx = tr.nearestIndex(p);

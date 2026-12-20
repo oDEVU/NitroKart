@@ -34,6 +34,43 @@ int runSelftest(uint64_t seed) {
     return 1;
   }
 
+  // --- mesh sanity: every vertex finite and inside sane world bounds.
+  // (Catches the "runaway vertex" class of render glitches headlessly.)
+  auto scanMesh = [&](const char* tag, const std::vector<nk::Vertex>& v) -> bool {
+    for (const auto& vt : v) {
+      const float* f = &vt.pos[0];
+      bool bad = false;
+      for (int i = 0; i < 3; i++) {
+        if (!std::isfinite(f[i]) || std::fabs(f[i]) > 5000.f) bad = true;
+      }
+      for (int i = 0; i < 4; i++) {
+        if (!std::isfinite(vt.color[i]) || vt.color[i] < -1.f || vt.color[i] > 2.f) bad = true;
+      }
+      for (int i = 0; i < 3; i++) {
+        if (!std::isfinite(vt.normal[i])) bad = true;
+      }
+      if (bad) {
+        std::printf("[selftest] FAIL: bad vertex in %s (pos %.2f %.2f %.2f)\n", tag,
+                    vt.pos[0], vt.pos[1], vt.pos[2]);
+        return false;
+      }
+    }
+    std::printf("[selftest] mesh %s: %zu verts OK\n", tag, v.size());
+    return true;
+  };
+  if (!scanMesh("world", tr.worldVerts)) return 1;
+  if (!scanMesh("itembox", Track::buildItemBoxMesh())) return 1;
+  for (int i = 0; i < 4; i++) {
+    if (!scanMesh("kart", Track::buildKartMesh(Vec4{0.5f, 0.5f, 0.5f, 1}))) return 1;
+  }
+  for (const auto& p : tr.centerline) {
+    if (!std::isfinite(p.x) || !std::isfinite(p.z) ||
+        std::fabs(p.x) > 5000.f || std::fabs(p.z) > 5000.f) {
+      std::printf("[selftest] FAIL: runaway centerline point (%.2f, %.2f)\n", p.x, p.z);
+      return 1;
+    }
+  }
+
   const char* names[4] = {"A1", "A2", "A3", "A4"};
   const float skills[4] = {0.90f, 0.84f, 0.78f, 0.72f};
   const float lats[4] = {-4.5f, -1.5f, 1.5f, 4.5f};
@@ -64,8 +101,9 @@ int runSelftest(uint64_t seed) {
         std::printf("[selftest] FAIL: non-finite state, kart %d tick %d\n", i, tick);
         return 1;
       }
-      if (std::fabs(karts[i].speed) > 40.f) {
-        std::printf("[selftest] FAIL: speed %.2f > 40, kart %d tick %d\n",
+      if (std::fabs(karts[i].speed) > 65.f) {
+        // boost top speed = maxSpeed * 1.38 = 57.5 m/s; headroom above it
+        std::printf("[selftest] FAIL: speed %.2f > 65, kart %d tick %d\n",
                     karts[i].speed, i, tick);
         return 1;
       }

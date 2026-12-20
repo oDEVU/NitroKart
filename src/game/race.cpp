@@ -38,7 +38,7 @@ void Race::reset() {
     karts[i].id = i;
     karts[i].name = names[i];
     karts[i].color = cols[i];
-    karts[i].maxSpeed = 26.f;
+    karts[i].maxSpeed = 150.f / 3.6f; // 150 km/h top speed (HUD shows m/s * 3.6)
     karts[i].accel = 16.f;
     karts[i].brakeDecel = 27.f;
     karts[i].steerRate = 2.3f;

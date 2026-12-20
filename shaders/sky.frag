@@ -19,10 +19,16 @@ layout(binding = 0) uniform SceneUBO {
 layout(location = 0) out vec4 outColor;
 
 void main() {
-  vec2 ndc = vUV * 2.0 - 1.0;
+  // vUV arrives in clip space [-1,1] across the visible screen (see sky.vert).
+  // Flip Y: in Vulkan clip space y=-1 is the TOP of the screen, so screen-up
+  // must map to +1 here for the ray to point toward the zenith.
+  vec2 ndc = vec2(vUV.x, -vUV.y);
+  // Match the projection matrix: horizontal spread uses tan(fovY/2)*aspect
+  // (timePad.z), vertical uses tan(fovY/2) (timePad.y) — otherwise the sky
+  // horizon lands at a different screen height than the track's vanishing line.
   vec3 rd = normalize(ubo.camFwd.xyz
-                    + ubo.camRight.xyz * ndc.x * ubo.timePad.y
-                    + ubo.camUp.xyz    * ndc.y * ubo.timePad.z);
+                    + ubo.camRight.xyz * ndc.x * ubo.timePad.z
+                    + ubo.camUp.xyz    * ndc.y * ubo.timePad.y);
 
   vec3 zenith  = vec3(0.24, 0.48, 0.92);
   vec3 horizon = ubo.fog.xyz;

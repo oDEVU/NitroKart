@@ -155,6 +155,13 @@ bool Renderer::createPipelines(std::string* err) {
     gi.subpass = 0;
 
     rs.cullMode = cullBack ? VK_CULL_MODE_BACK_BIT : VK_CULL_MODE_NONE;
+    // Meshes are built CCW-as-seen-from-outside in a y-up world (GL-style
+    // winding; face normal = (b-a) x (c-a)). Vulkan decides front vs back
+    // from the signed area in FRAMEBUFFER coordinates (y points down) —
+    // opposite sign convention to OpenGL, so the enum names are misleading.
+    // With the y-flipped projection above, COUNTER_CLOCKWISE is what makes
+    // outward faces front-facing here. (CW was empirically wrong: it culled
+    // every road/curb quad — "no ground at all".)
     rs.frontFace = VK_FRONT_FACE_COUNTER_CLOCKWISE;
     ds.depthTestEnable = depthTest;
     ds.depthWriteEnable = depthWrite;

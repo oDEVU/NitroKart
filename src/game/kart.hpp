@@ -38,7 +38,9 @@ struct Kart {
   int lastItem = -1;     // 0 boost, 1 mega, 2 boo (for HUD flash)
 
   // --- tuning ---
-  float maxSpeed = 26.f;
+  // NOTE: the headless --selftest constructs karts from these defaults,
+  // so they must stay in sync with Race::reset().
+  float maxSpeed = 150.f / 3.6f; // 150 km/h top speed
   float accel = 16.f;
   float brakeDecel = 27.f;
   float steerRate = 2.3f; // rad/s at >= 10 m/s

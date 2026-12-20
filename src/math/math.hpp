@@ -102,13 +102,15 @@ struct Mat4 {
     return r;
   }
 
+  // C = A * B (true matrix product, NOT transposed):
+  // C[row][col] = sum_k A[row][k] * B[k][col], with A[r][c] stored at m[c*4+r].
   Mat4 operator*(const Mat4& o) const {
     Mat4 r;
-    for (int c = 0; c < 4; c++) {
+    for (int col = 0; col < 4; col++) {
       for (int row = 0; row < 4; row++) {
         float sum = 0;
-        for (int k = 0; k < 4; k++) sum += m[k * 4 + c] * o.m[row * 4 + k];
-        r.m[c * 4 + row] = sum;
+        for (int k = 0; k < 4; k++) sum += m[k * 4 + row] * o.m[col * 4 + k];
+        r.m[col * 4 + row] = sum;
       }
     }
     return r;
@@ -129,12 +131,20 @@ struct Mat4 {
             m[2] * p.x + m[6] * p.y + m[10] * p.z};
   }
 
-  // standard GL perspective projection (fovY radians, aspect = w/h)
+  // Perspective projection (fovY radians, aspect = w/h), Vulkan convention.
+  //
+  // Vulkan's clip/NDC space is right-handed with +y pointing DOWN the screen
+  // (framebuffer origin is top-left), unlike OpenGL's +y-up NDC. World "up"
+  // (+y) must therefore map to clip -y (screen top): the Y scale is negated.
+  // (With the old GL-style +f here, the whole scene rendered upside down.)
+  //
+  // Depth keeps the GL-style [-1,1] NDC range: the viewport's minDepth/maxDepth
+  // (0..1) remap it to framebuffer depth [0,1], so near->0, far->1 as usual.
   static Mat4 perspective(float fovY, float aspect, float zNear, float zFar) {
     float f = 1.0f / std::tan(fovY * 0.5f);
     Mat4 r;
     r.m[0] = f / aspect;
-    r.m[5] = f;
+    r.m[5] = -f; // Vulkan: +y clip = down the screen (GL used +f)
     r.m[10] = (zFar + zNear) / (zNear - zFar);
     r.m[11] = -1.0f;
     r.m[14] = (2.0f * zFar * zNear) / (zNear - zFar);

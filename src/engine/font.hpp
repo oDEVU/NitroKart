@@ -47,8 +47,10 @@ public:
 
   bool hasRoom() const { return quads.size() / 6 < kMaxQuads; }
 
+  // Vulkan clip space: y = -1 is the TOP of the framebuffer (y grows down),
+  // so pixel-space y must map straight onto clip y (no inversion).
   float px2nx(float x) const { return x / float(screenW) * 2.0f - 1.0f; }
-  float px2ny(float y) const { return 1.0f - y / float(screenH) * 2.0f; }
+  float px2ny(float y) const { return y / float(screenH) * 2.0f - 1.0f; }
 
   // Pixel-space rect (x,y = top-left) filled with the solid atlas cell.
   void rect(float x, float y, float w, float h, Vec4 color) {

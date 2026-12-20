@@ -16,7 +16,7 @@ std::string fmtTime(float t) {
   int m = int(t) / 60;
   int s = int(t) % 60;
   int cs = int((t - float(int(t))) * 100.f) % 100;
-  char buf[16];
+  char buf[24]; // generous: minutes digits unbounded, s/cs capped at 2 digits
   std::snprintf(buf, sizeof(buf), "%d:%02d.%02d", m, s, cs);
   return buf;
 }
