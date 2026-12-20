@@ -42,3 +42,34 @@ Design decisions and rationale (append-only).
 12. **One merged static VBO for all world geometry** (~1 draw call) and a
     single dynamic HUD VBO per frame: keeps the frame trivially fast and
     the renderer simple.
+
+## 2026-12-20 — Vulkan coordinate conventions + playtest fixes
+
+1. **One convention everywhere: Vulkan-native.** Clip/NDC +y points DOWN
+   in Vulkan (framebuffer origin top-left), so `perspective()` negates
+   the Y scale (`m[5] = -f`): world up → clip −y → screen top. Sky ray
+   reconstruction and HUD pixel→NDC mapping follow the same convention —
+   no per-stage compensation hacks.
+2. **Why not flip the viewport instead** (negative height,
+   VK_KHR_maintenance1): it keeps GL conventions, but then every stage
+   touching clip space (sky rays, HUD NDC, mesh winding) needs its own
+   flip. One consistent convention is cleaner and shader-portable.
+3. **Depth keeps GL-style NDC [-1,1]**: viewport minDepth/maxDepth (0..1)
+   remaps it to framebuffer depth [0,1]. Proven in this codebase, full
+   precision, no spec surprises.
+4. **Front face = COUNTER_CLOCKWISE**: meshes are built CCW-from-outside
+   in a y-up world (normal = (b−a)×(c−a)). Vulkan classifies front/back
+   by signed area in framebuffer coords (y-down) — opposite sign
+   convention to OpenGL, so the enum names mislead. Empirically pinned
+   by playtest: CW culled all road quads; CCW renders them.
+5. **Ground plane over floating track**: v1 had no ground; playtest
+   wanted grass. Single quad 2 cm below the road (no z-fighting), sized
+   so fog hides its edge.
+6. **Grandstands removed**: 52 m slabs straddling the start line read as
+   confusing walls in the start view. Start area = checkers + banner +
+   karts. Re-add as tiered stands away from the start if ever wanted.
+7. **Speed cap 150 km/h** (user): `maxSpeed = 150/3.6` in both
+   `Race::reset` and the `Kart` struct default — the headless selftest
+   constructs karts from the default, so the two must stay in sync
+   (caught by identical lap times on the first attempt). Boost remains
+   an overshoot on top (×1.38), per arcade convention.

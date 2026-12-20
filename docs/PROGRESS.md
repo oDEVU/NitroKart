@@ -120,3 +120,52 @@ what was done + evidence (build/test/screenshot).
   Controls: W/↑ accel, S/↓ brake (hold while steering = drift charge,
   release = mini-turbo), A/D steer, Enter start, Esc pause, R restart,
   M mute.
+
+## 2026-12-20 — user playtest: axis fix, ground, start cleanup, speed cap
+
+User ran the build: UI + physics felt right, but the 3D scene had the
+"up" axis reversed. Root-caused by math (no guessing):
+
+- **`Mat4::operator*` was transposed** — computed `Aᵀ·B` instead of `A·B`
+  (column-major indexing slip), so every `viewProj`/model chain was
+  wrong. Fixed to the true product.
+- **Projection was GL-style**: `m[5] = +f` maps world-up to clip +y, but
+  Vulkan clip/NDC +y is the BOTTOM of the screen (framebuffer origin is
+  top-left) → the whole scene rendered upside down. Fixed: `m[5] = -f`
+  (Vulkan-native). Depth row kept GL-style [-1,1]: the viewport
+  (minDepth 0, maxDepth 1) remaps it to framebuffer depth [0,1].
+- **Backface culling** — pinned down by user playtest: with the flipped
+  projection, `VK_FRONT_FACE_CLOCKWISE` culled every road/curb quad
+  ("no ground at all"); `COUNTER_CLOCKWISE` makes outward faces front.
+  Vulkan decides front/back by signed area in framebuffer coordinates
+  (y-down) — opposite sign convention to OpenGL.
+- **Sky rays**: fullscreen-triangle UVs spanned [0,2] with the
+  horizontal/vertical tan spread swapped; rays needed a Y flip to match
+  the corrected projection. Fixed (sky.vert/sky.frag).
+- **HUD pixel→NDC**: `px2ny` inverted y the GL way; in Vulkan pixel y=0
+  is the TOP = clip −1, so no inversion. Fixed (font.hpp).
+- Removed all temporary `NK_*` diagnostic env hooks; kept the new
+  headless mesh-sanitizer in `--selftest`.
+
+Same playtest feedback, second round:
+
+- **Ground plane added**: v1 had no grass/ground at all (the track
+  floated on sky colour). One big grass quad, 2 cm below road/curbs/pads
+  (no z-fighting), sized so fog blends its edge into the horizon colour.
+  Track bounding box hoisted out of the scenery block for it.
+- **Grandstands removed**: the 52 m purple/green slabs at s=±25
+  straddled the start line and read as confusing walls in the start view
+  ("purple geometry at 30–45° blocking car view"). Start area is now
+  checkered line + banner + karts; scenery = grass + trees + rocks.
+- **Speed cap 26 → 150 km/h** (user request): `maxSpeed = 150/3.6 ≈
+  41.67 m/s` in `Race::reset` AND the `Kart` struct default — the
+  headless selftest constructs karts from the default, so the two must
+  stay in sync (identical lap times on the first attempt caught the
+  divergence). Selftest speed invariant raised 40 → 65 m/s (boost top =
+  57.5 m/s). Boost remains an overshoot on top (×1.38), per arcade
+  convention.
+
+Evidence: `--selftest` PASS (4/4 karts in 99.2 s at 150 km/h; mesh scan
+clean); `--validate --auto` clean (~74 fps); screenshot stats — top 40%
+mean (113,155,219) sky-blue / bottom 40% (42,47,41) ground-dark →
+upright frame; user visual confirmation ("looks cool").

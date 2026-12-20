@@ -94,4 +94,22 @@ shaders/              scene / sky / hud (GLSL -> SPIR-V at build time)
 tools/spv2h.cjs       SPIR-V -> C header generator
 ```
 
+## Credits & authorship
+
+This project was built **end-to-end by an AI coding agent** — no
+human-written code and no external assets (track, karts, scenery, HUD
+font and audio are all generated in code):
+
+- **Agent**: an OpenCode session on a NixOS workstation, powered by the
+  **Qwen4-35B-A3B** model (Strata, local inference). Git commits are
+  authored as `nk-agent <nk@local>`.
+- **Scope**: architecture (flake/CMake/toolchain), engine (Vulkan
+  context, renderer, mesh builder, font atlas, procedural audio), game
+  (track spline, kart physics, AI, race states, HUD), debugging
+  (startup segfaults, sync bugs, a validation-layer campaign, and the
+  OpenGL→Vulkan coordinate-system fixes), documentation and this file.
+- **Human role**: project direction, feature requests and playtesting —
+  playtesting caught the upside-down scene, the missing ground and the
+  start-area grandstands; all fixed the same day.
+
 See `docs/` for the design plan, progress log and decision record.
