@@ -82,15 +82,19 @@ struct Forces {
 };
 
 // One physics tick (semi-implicit Euler). Order matters:
-//   1. yawRate from steering input (speed-scaled authority, drift bite).
-//   2. Decompose velocity into the CURRENT heading frame.
-//   3. Integrate body-frame components with the frame-rotation terms:
+//   1. yawRate from steering input (speed-scaled authority, drift bite);
+//      yaw advances by yawRate*dt.
+//   2. Decompose velocity into the instantaneous (post-update) heading
+//      frame and integrate the body-frame components with the
+//      frame-rotation terms:
 //        d(long)/dt = a_long + yawRate * lat      (frame rotation)
 //        d(lat)/dt  = a_lat  - yawRate * long     (centrifugal slide)
 //      where a_lat = -gripStiff * gripMul * lat is the tire grip spring.
-//   4. Rebuild the world velocity in the OLD frame (the velocity vector
-//      keeps its inertial direction — it does NOT rotate with the nose;
-//      the grip spring is what slowly turns it), clamp, integrate position.
+//   3. Rebuild the world velocity in that same frame, clamp, integrate
+//      position. (Decomposing/rebuilding in the instantaneous frame vs
+//      the pre-update frame differs only at O(dt^2) per tick — the grip
+//      spring is what slowly turns the velocity vector toward the nose;
+//      the centrifugal term is what makes it lag outward while drifting.)
 inline void stepVehicle(RigidState& s, const Forces& f, const Tuning& t,
                         float dt) {
   // --- steering ---
