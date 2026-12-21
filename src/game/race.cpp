@@ -5,8 +5,9 @@
 
 namespace nk {
 
-void Race::init(uint64_t seed) {
-  track = Track::build(Track::defaultControlPoints(), seed);
+void Race::init(uint64_t seed, int layout) {
+  layoutIdx = std::clamp(layout, 0, Track::layoutCount() - 1);
+  track = Track::build(Track::layouts()[layoutIdx].controlPoints, seed);
   reset();
 }
 

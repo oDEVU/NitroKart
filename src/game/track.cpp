@@ -35,6 +35,53 @@ std::vector<Vec3> Track::defaultControlPoints() {
   };
 }
 
+// --- B1: additional circuit layouts (course picker) -----------------------
+// Each is a gentle closed loop; every one is validated by --selftest (length
+// 200..5000 m, min curvature radius >= 12 m, elevation seam, poke-through).
+// The oval + GP/tech control points were generated as Fourier-perturbed
+// ellipses (smooth, evenly spaced -> no Catmull-Rom overshoot) and rounded to
+// 0.1 m; min radii 19.9 / 44.6 / 22.8 m respectively (guard floor 12 m).
+
+static std::vector<Vec3> sunnySpeedwayPoints() {
+  // Fast oval sprint (~1.0 km): long start straight, two big sweepers.
+  return {
+      {0, 0, 0},     {200, 0, 0},   {280, 0, 40},  {310, 0, 110},
+      {280, 0, 180}, {200, 0, 220}, {40, 0, 220},  {-40, 0, 180},
+      {-70, 0, 110}, {-40, 0, 40},
+  };
+}
+
+static std::vector<Vec3> grandPrixPoints() {
+  // Long flowing circuit (~1.4 km): wide sweepers, gentle elevation crests.
+  return {
+      {274.7f, 0, 71.5f},  {140.5f, 0, 114.4f}, {25.3f, 0, 125.1f},
+      {-101.8f, 0, 148.2f}, {-244.4f, 0, 113.7f}, {-273.4f, 0, 20.9f},
+      {-220.3f, 0, -57.3f}, {-152.7f, 0, -124.3f}, {-32.5f, 0, -161.2f},
+      {93.9f, 0, -136.7f},  {197.3f, 0, -91.8f},  {293.4f, 0, -22.4f},
+  };
+}
+
+static std::vector<Vec3> techLoopPoints() {
+  // Technical loop (~1.3 km): alternating gentle bends, more corner variety.
+  return {
+      {248.6f, 0, 42.8f},   {166.1f, 0, 107.0f},  {70.2f, 0, 116.6f},
+      {4.7f, 0, 165.1f},    {-88.5f, 0, 166.5f},  {-134.1f, 0, 95.6f},
+      {-193.6f, 0, 41.8f},  {-248.6f, 0, -42.8f}, {-166.1f, 0, -107.0f},
+      {-70.2f, 0, -116.6f}, {-4.7f, 0, -165.1f},  {88.5f, 0, -166.5f},
+      {134.1f, 0, -95.6f},  {193.6f, 0, -41.8f},
+  };
+}
+
+const std::vector<TrackLayout>& Track::layouts() {
+  static const std::vector<TrackLayout> L = {
+      {"SUNNY CIRCUIT", defaultControlPoints()},
+      {"SUNNY SPEEDWAY", sunnySpeedwayPoints()},
+      {"GRAND PRIX", grandPrixPoints()},
+      {"TECH LOOP", techLoopPoints()},
+  };
+  return L;
+}
+
 // Closed Catmull-Rom point at global parameter u in [0, N).
 static Vec3 catmullClosed(const std::vector<Vec3>& pts, float u) {
   int N = (int)pts.size();

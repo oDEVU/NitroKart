@@ -9,6 +9,15 @@
 
 namespace nk {
 
+// A named circuit for the title-screen course picker (B1). Index 0 is the
+// original circuit; the rest are distinct layouts (fast oval sprint, long
+// flowing circuit, technical loop). Every layout is validated by --selftest
+// (length / curvature / elevation / poke-through guards) before it ships.
+struct TrackLayout {
+  const char* name;
+  std::vector<Vec3> controlPoints; // closed Catmull-Rom loop (XZ plane)
+};
+
 struct Track {
   // Centerline: closed loop of N points (Catmull-Rom through control points).
   std::vector<Vec3> centerline;   // N points; y = road elevation at the sample
@@ -90,6 +99,9 @@ struct Track {
 
   // Default circuit control points (a fun ~1km loop).
   static std::vector<Vec3> defaultControlPoints();
+  // All selectable circuits for the course picker (index 0 = default).
+  static const std::vector<TrackLayout>& layouts();
+  static int layoutCount() { return (int)layouts().size(); }
 };
 
 } // namespace nk

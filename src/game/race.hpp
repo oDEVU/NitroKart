@@ -19,6 +19,7 @@ struct Race {
   static constexpr int kLaps = 3;
 
   Track track;
+  int layoutIdx = 0;           // selected circuit (B1 course picker)
   Kart karts[kKarts];          // index 0 = player, 1..3 = AI
   AIController ais[kKarts - 1];
   PlayerInput input;
@@ -33,7 +34,8 @@ struct Race {
 
   int playerIdx = 0;
 
-  void init(uint64_t seed = 0x1234);
+  // Build the track for `layout` (clamped to the layout table) + reset.
+  void init(uint64_t seed = 0x1234, int layout = 0);
   void reset(); // restart the race (same track, fresh karts)
   void step(float dt);
 

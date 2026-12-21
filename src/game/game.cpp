@@ -43,7 +43,7 @@ bool Game::init(SDL_Window* window, uint32_t w, uint32_t h,
   std::printf("[game] renderer init OK\n");
   fflush(stdout);
 
-  race_.init(opts_.seed);
+  race_.init(opts_.seed, opts_.layout);
   worldMesh_ = renderer_.createMesh(race_.track.worldVerts);
   itemMesh_ = renderer_.createMesh(Track::buildItemBoxMesh());
   for (int i = 0; i < Race::kKarts; i++) {
@@ -58,17 +58,35 @@ bool Game::init(SDL_Window* window, uint32_t w, uint32_t h,
   audio_.init(); // best effort: game runs silently if no audio device
   playerAI_.reset(0.96f, 0xBEEFu);
 
-  // Track bounding box (for the orbit camera + minimap).
+  computeBounds(); // track bbox for the orbit camera + minimap
+
+  fovSmooth_ = kFovBase;
+  state_ = kMenu;
+  return true;
+}
+
+// Track bounding box (orbit camera + minimap). Recomputed whenever the
+// circuit changes (B1 course picker).
+void Game::computeBounds() {
   bMinX_ = bMaxX_ = race_.track.centerline[0].x;
   bMinZ_ = bMaxZ_ = race_.track.centerline[0].z;
   for (const auto& p : race_.track.centerline) {
     bMinX_ = std::min(bMinX_, p.x); bMaxX_ = std::max(bMaxX_, p.x);
     bMinZ_ = std::min(bMinZ_, p.z); bMaxZ_ = std::max(bMaxZ_, p.z);
   }
+}
 
-  fovSmooth_ = kFovBase;
-  state_ = kMenu;
-  return true;
+// B1: switch the selected circuit from the title screen. Rebuilds the CPU
+// track (race_.init), re-uploads the world mesh, and refreshes the orbit
+// camera / minimap bounds. Menu-only (the track is fixed once racing starts).
+void Game::selectLayout(int idx) {
+  idx = std::clamp(idx, 0, Track::layoutCount() - 1);
+  if (idx == race_.layoutIdx) return;
+  race_.init(opts_.seed, idx);
+  renderer_.destroyMesh(worldMesh_);
+  worldMesh_ = renderer_.createMesh(race_.track.worldVerts);
+  computeBounds();
+  menuT_ = 0.f; // restart the orbit animation on the new circuit
 }
 
 void Game::run(float maxSeconds) {
@@ -151,6 +169,8 @@ void Game::updateInput() {
   bool escEdge = held(SDL_SCANCODE_ESCAPE) && !prevKeys_[SDL_SCANCODE_ESCAPE];
   bool rEdge = held(SDL_SCANCODE_R) && !prevKeys_[SDL_SCANCODE_R];
   bool mEdge = held(SDL_SCANCODE_M) && !prevKeys_[SDL_SCANCODE_M];
+  bool leftEdge = held(SDL_SCANCODE_LEFT) && !prevKeys_[SDL_SCANCODE_LEFT];
+  bool rightEdge = held(SDL_SCANCODE_RIGHT) && !prevKeys_[SDL_SCANCODE_RIGHT];
 
   // --- state transitions ---
   if (mEdge) {
@@ -159,6 +179,11 @@ void Game::updateInput() {
   }
   switch (state_) {
     case kMenu:
+      // B1 course picker: left/right cycle the circuit (wrapping).
+      if (leftEdge)
+        selectLayout((race_.layoutIdx + Track::layoutCount() - 1) %
+                     Track::layoutCount());
+      if (rightEdge) selectLayout((race_.layoutIdx + 1) % Track::layoutCount());
       if (enterEdge) startRace();
       if (escEdge) quit_ = true;
       break;
@@ -397,11 +422,19 @@ void Game::buildHud() {
 
   switch (state_) {
     case kMenu: {
-      hud_.textCentered(float(width_) * 0.5f, 90.f, 6.0f, gold, "NITRO KART");
-      hud_.textCentered(float(width_) * 0.5f, 190.f, 2.0f, white,
+      hud_.textCentered(float(width_) * 0.5f, 70.f, 6.0f, gold, "NITRO KART");
+      hud_.textCentered(float(width_) * 0.5f, 155.f, 2.0f, white,
                         "A 3D KART RACER IN VULKAN");
+
+      // B1 course picker card: label + current circuit + cycle hint.
+      const char* courseName = Track::layouts()[race_.layoutIdx].name;
+      hud_.textCentered(float(width_) * 0.5f, 235.f, 1.5f, dim, "COURSE");
+      hud_.textCentered(float(width_) * 0.5f, 262.f, 3.0f, gold, courseName);
+      hud_.textCentered(float(width_) * 0.5f, 312.f, 1.5f, dim,
+                        "<   LEFT / RIGHT   >   CYCLE CIRCUIT");
+
       if (std::sin(menuT_ * 3.f) > -0.4f) {
-        hud_.textCentered(float(width_) * 0.5f, 300.f, 2.5f, gold,
+        hud_.textCentered(float(width_) * 0.5f, 395.f, 2.5f, gold,
                           "PRESS ENTER TO RACE");
       }
       float y = float(height_) - 150.f;

@@ -6,6 +6,7 @@
 //   --auto         AI drives the player kart (smoke runs, screenshots)
 //   --seconds N    exit after N seconds of game time
 //   --validate     enable Vulkan validation layers
+//   --layout N     B1: start on circuit N (title-screen picker; 0..3)
 //   --dump-post    DEBUG: one-shot readback of the post-chain images (AO/
 //                  depth/scene) to raw files ~2.5 s into the race, for
 //                  offline pixel analysis (--dump-dir DIR, default
@@ -27,16 +28,42 @@
 
 namespace {
 
-// Headless race simulation: 4 AI-driven karts, 3 laps, 1/60 s ticks.
-// Asserts physics invariants every tick; exits 0 when everyone finishes.
-int runSelftest(uint64_t seed) {
+// Mesh sanity: every vertex finite and inside sane world bounds. (Catches
+// the "runaway vertex" class of render glitches headlessly.)
+static bool scanMesh(const char* tag, const std::vector<nk::Vertex>& v) {
+  for (const auto& vt : v) {
+    const float* f = &vt.pos[0];
+    bool bad = false;
+    for (int i = 0; i < 3; i++) {
+      if (!std::isfinite(f[i]) || std::fabs(f[i]) > 5000.f) bad = true;
+    }
+    for (int i = 0; i < 4; i++) {
+      if (!std::isfinite(vt.color[i]) || vt.color[i] < -1.f || vt.color[i] > 2.f) bad = true;
+    }
+    for (int i = 0; i < 3; i++) {
+      if (!std::isfinite(vt.normal[i])) bad = true;
+    }
+    if (bad) {
+      std::printf("[selftest] FAIL: bad vertex in %s (pos %.2f %.2f %.2f)\n", tag,
+                  vt.pos[0], vt.pos[1], vt.pos[2]);
+      return false;
+    }
+  }
+  std::printf("[selftest] mesh %s: %zu verts OK\n", tag, v.size());
+  return true;
+}
+
+// Validate one circuit's geometry (B1: every layout must pass): length,
+// road-elevation profile, curvature, terrain poke-through, world mesh and
+// centerline bounds. Prints the measured values; false = first guard failed.
+static bool validateTrackGeometry(const nk::Track& tr, const char* name) {
   using namespace nk;
-  Track tr = Track::build(Track::defaultControlPoints(), seed);
+  std::printf("[selftest] === layout '%s' ===\n", name);
   std::printf("[selftest] track: %d samples, %.1f m, halfWidth %.1f\n",
               (int)tr.sampleCount, tr.totalLen, tr.halfWidth);
   if (tr.totalLen < 200.f || tr.totalLen > 5000.f) {
     std::printf("[selftest] FAIL: track length out of range\n");
-    return 1;
+    return false;
   }
 
   // --- road elevation profile (graphics v2): periodic (no jump at the
@@ -48,13 +75,13 @@ int runSelftest(uint64_t seed) {
     for (float y : tr.roadY) maxAbs = std::max(maxAbs, std::fabs(y));
     if (maxAbs > 5.0f) {
       std::printf("[selftest] FAIL: road elevation out of range (%.2f m)\n", maxAbs);
-      return 1;
+      return false;
     }
     float seam = std::fabs(tr.roadHeightAtS(tr.totalLen - 0.01f) -
                            tr.roadHeightAtS(0.f));
     if (seam > 0.05f) {
       std::printf("[selftest] FAIL: elevation seam jump (%.4f m)\n", seam);
-      return 1;
+      return false;
     }
     Vec3 c0 = tr.pointAtS(0.f);
     float gh0 = tr.groundHeight(c0.x, c0.z);
@@ -62,17 +89,15 @@ int runSelftest(uint64_t seed) {
     if (std::fabs(gh0 - want) > 0.01f) {
       std::printf("[selftest] FAIL: terrain does not follow road at s=0 (%.3f vs %.3f)\n",
                   gh0, want);
-      return 1;
+      return false;
     }
     std::printf("[selftest] road elevation: max %.2f m, seam %.4f m, terrain@road %.3f m\n",
                 maxAbs, seam, gh0);
   }
 
-  // --- curvature guard (v2 layout): no corner may be tighter than the road
-  // can physically follow — the old layout's ~0.6 m closing turn folded the
-  // inner road edge through itself (visible clipping since v1). 3-point
-  // circumradius on every other centerline sample; require >= 12 m
-  // (halfWidth 7 + curbs 0.7 + margin).
+  // --- curvature guard: no corner may be tighter than the road can
+  // physically follow. 3-point circumradius on every other centerline
+  // sample; require >= 12 m (halfWidth 7 + curbs 0.7 + margin).
   {
     float minR = 1e30f;
     int n = (int)tr.centerline.size();
@@ -90,20 +115,15 @@ int runSelftest(uint64_t seed) {
     }
     if (minR < 12.0f) {
       std::printf("[selftest] FAIL: corner too tight (min radius %.2f m)\n", minR);
-      return 1;
+      return false;
     }
     std::printf("[selftest] track curvature: min radius %.1f m OK\n", minR);
   }
 
-  // --- terrain poke-through guard (v2 fix): the terrain mesh must never rise
-  // above the road surface inside the road+curb footprint. The old 12 m grid
-  // with the blend starting at halfWidth+2 let cells straddling the blend
-  // boundary interpolate hill heights (up to ~7 m above roadY) ACROSS the
-  // road footprint — grass poking through asphalt along the whole track.
-  // Rebuild the terrain grid exactly as Track::build does and compare the
-  // bilinear terrain height (what the GPU interpolates inside a quad) with
-  // the road surface height at road-sample latitudes — both at samples and
-  // chord midpoints, both sides, across road + curbs.
+  // --- terrain poke-through guard: the terrain mesh must never rise above
+  // the road surface inside the road+curb footprint. Rebuild the terrain grid
+  // exactly as Track::build does and compare the bilinear terrain height with
+  // the road surface height at road-sample latitudes.
   {
     const float CELL = Track::kTerrainCell, MARGIN = Track::kTerrainMargin;
     float minX = 1e30f, maxX = -1e30f, minZ = 1e30f, maxZ = -1e30f;
@@ -118,7 +138,6 @@ int runSelftest(uint64_t seed) {
     for (int iz = 0; iz <= nz; iz++)
       for (int ix = 0; ix <= nx; ix++)
         h[(size_t)iz * (nx + 1) + ix] = tr.groundHeight(x0 + ix * CELL, z0 + iz * CELL);
-    // Bilinear terrain height at an arbitrary world point.
     auto terrainAt = [&](float x, float z) -> float {
       float fx = std::clamp((x - x0) / CELL, 0.f, (float)nx - 1e-3f);
       float fz = std::clamp((z - z0) / CELL, 0.f, (float)nz - 1e-3f);
@@ -128,8 +147,6 @@ int runSelftest(uint64_t seed) {
       return h[i00] * (1 - tx) * (1 - tz) + h[i00 + 1] * tx * (1 - tz) +
              h[i00 + nx + 1] * (1 - tx) * tz + h[i00 + nx + 2] * tx * tz;
     };
-    // Road surface = chord of roadY (pointAtS/tangentAtS are chord-based,
-    // matching the road mesh). Latitudes cover road (0..7) + curbs (..7.7).
     const float lats[] = {0.f, 3.5f, 7.0f, 7.7f};
     float maxPoke = 0.f;
     int worstI = -1, worstPass = -1;
@@ -166,52 +183,117 @@ int runSelftest(uint64_t seed) {
     }
     if (maxPoke > 0.01f) {
       std::printf("[selftest] FAIL: terrain pokes through road (%.3f m above)\n", maxPoke);
-      return 1;
+      return false;
     }
     std::printf("[selftest] terrain poke-through: max %.4f m (guard <= 0.01)\n", maxPoke);
   }
 
-  // --- mesh sanity: every vertex finite and inside sane world bounds.
-  // (Catches the "runaway vertex" class of render glitches headlessly.)
-  auto scanMesh = [&](const char* tag, const std::vector<nk::Vertex>& v) -> bool {
-    for (const auto& vt : v) {
-      const float* f = &vt.pos[0];
-      bool bad = false;
-      for (int i = 0; i < 3; i++) {
-        if (!std::isfinite(f[i]) || std::fabs(f[i]) > 5000.f) bad = true;
-      }
-      for (int i = 0; i < 4; i++) {
-        if (!std::isfinite(vt.color[i]) || vt.color[i] < -1.f || vt.color[i] > 2.f) bad = true;
-      }
-      for (int i = 0; i < 3; i++) {
-        if (!std::isfinite(vt.normal[i])) bad = true;
-      }
-      if (bad) {
-        std::printf("[selftest] FAIL: bad vertex in %s (pos %.2f %.2f %.2f)\n", tag,
-                    vt.pos[0], vt.pos[1], vt.pos[2]);
-        return false;
-      }
-    }
-    std::printf("[selftest] mesh %s: %zu verts OK\n", tag, v.size());
-    return true;
-  };
-  if (!scanMesh("world", tr.worldVerts)) return 1;
-  if (!scanMesh("itembox", Track::buildItemBoxMesh())) return 1;
-  for (int i = 0; i < 4; i++) {
-    if (!scanMesh("kart", Track::buildKartMesh(Vec4{0.5f, 0.5f, 0.5f, 1}))) return 1;
-  }
+  // --- world mesh sanity + centerline bounds.
+  if (!scanMesh("world", tr.worldVerts)) return false;
   for (const auto& p : tr.centerline) {
     if (!std::isfinite(p.x) || !std::isfinite(p.z) ||
         std::fabs(p.x) > 5000.f || std::fabs(p.z) > 5000.f) {
       std::printf("[selftest] FAIL: runaway centerline point (%.2f, %.2f)\n", p.x, p.z);
-      return 1;
+      return false;
     }
+  }
+  return true;
+}
+
+// Headless race sim on one track: 4 AI karts, 3 laps, 1/60 s ticks. Asserts
+// physics invariants every tick; true if all 4 finish within the 400 s budget.
+static bool runRaceSim(const nk::Track& tr, const char* name) {
+  using namespace nk;
+  const char* names[4] = {"A1", "A2", "A3", "A4"};
+  const float skills[4] = {0.98f, 0.96f, 0.94f, 0.92f};
+  const float lats[4] = {-4.5f, -1.5f, 1.5f, 4.5f};
+
+  Kart karts[4];
+  AIController ais[4];
+  for (int i = 0; i < 4; i++) {
+    karts[i].id = i;
+    karts[i].name = names[i];
+    karts[i].reset(tr, 0.f, lats[i]);
+    ais[i].reset(skills[i], 0xA111CEu + uint64_t(i) * 7919u);
+  }
+
+  constexpr float dt = 1.f / 60.f;
+  constexpr int kMaxTicks = int(400.f / dt); // 400 s budget
+  int tick = 0;
+  int finished = 0;
+  for (; tick < kMaxTicks; tick++) {
+    float t = float(tick) * dt;
+    for (int i = 0; i < 4; i++) {
+      ais[i].update(karts[i], tr, t, karts[0].progress, 3);
+      karts[i].update(dt, tr, t, 3);
+
+      // Invariants.
+      if (!std::isfinite(karts[i].pos.x) || !std::isfinite(karts[i].pos.z) ||
+          !std::isfinite(karts[i].yaw) || !std::isfinite(karts[i].speed) ||
+          !std::isfinite(karts[i].progress)) {
+        std::printf("[selftest] FAIL: non-finite state, kart %d tick %d\n", i, tick);
+        return false;
+      }
+      if (std::fabs(karts[i].speed) > 65.f) {
+        // boost top speed = maxSpeed * 1.38; headroom above it
+        std::printf("[selftest] FAIL: speed %.2f > 65, kart %d tick %d\n",
+                    karts[i].speed, i, tick);
+        return false;
+      }
+      if (karts[i].progress < -1e-3f ||
+          karts[i].progress >= 3.f * tr.totalLen + 100.f) {
+        std::printf("[selftest] FAIL: progress %.2f out of [0, %.1f), kart %d tick %d\n",
+                    karts[i].progress, 3.f * tr.totalLen + 100.f, i, tick);
+        return false;
+      }
+      if (karts[i].lapsDone < 0 || karts[i].lapsDone > 3) {
+        std::printf("[selftest] FAIL: lapsDone %d, kart %d\n", karts[i].lapsDone, i);
+        return false;
+      }
+      if (karts[i].lat > tr.halfWidth + 12.f) {
+        std::printf("[selftest] FAIL: lateral %.2f > %.2f, kart %d tick %d\n",
+                    karts[i].lat, tr.halfWidth + 12.f, i, tick);
+        return false;
+      }
+    }
+    finished = 0;
+    for (int i = 0; i < 4; i++) finished += karts[i].finished ? 1 : 0;
+    if (finished == 4) break;
+  }
+
+  bool allFinished = finished == 4;
+  std::printf("[selftest] race '%s': %d/4 karts in %.1f s\n", name, finished,
+              float(tick) * dt);
+  for (int i = 0; i < 4; i++) {
+    std::printf("[selftest]   %s: laps=%d best=%.2fs finish=%s\n", karts[i].name,
+                karts[i].lapsDone,
+                karts[i].bestLap < 1e8f ? karts[i].bestLap : -1.f,
+                karts[i].finished ? "yes" : "no");
+  }
+  return allFinished;
+}
+
+int runSelftest(uint64_t seed) {
+  using namespace nk;
+
+  // --- B1: every circuit layout must build and pass the geometry guards.
+  for (int L = 0; L < Track::layoutCount(); L++) {
+    const TrackLayout& lay = Track::layouts()[L];
+    Track geo = Track::build(lay.controlPoints, seed);
+    if (!validateTrackGeometry(geo, lay.name)) return 1;
+  }
+
+  // --- track-independent meshes.
+  if (!scanMesh("itembox", Track::buildItemBoxMesh())) return 1;
+  for (int i = 0; i < 4; i++) {
+    if (!scanMesh("kart", Track::buildKartMesh(Vec4{0.5f, 0.5f, 0.5f, 1}))) return 1;
   }
 
   // --- physics core checks (v2 physics redo): karts are now real rigid
   // bodies — velocity vector accelerated by forces, tire grip spring,
   // centrifugal drift slide (emergent, not scripted), impulse collisions.
-  // These mini scenarios pin the new model down.
+  // These mini scenarios pin the new model down. (Default track for reset.)
+  Track tr = Track::build(Track::defaultControlPoints(), seed);
   {
     using namespace nk::physics;
     const float dt = 1.f / 60.f;
@@ -242,8 +324,8 @@ int runSelftest(uint64_t seed) {
 
     // (2) Drift slide is EMERGENT: at speed, drift+steer makes the kart
     // slide outward of the turn (velocity vector lags the rotating heading
-    // via the centrifugal frame term + reduced grip). The old model had no
-    // lateral velocity at all. Releasing past 0.7 s must cash a mini-turbo.
+    // via the centrifugal frame term + reduced grip). Releasing past 0.7 s
+    // must cash a mini-turbo.
     {
       Kart k;
       k.reset(tr, 0.f, 0.f);
@@ -389,90 +471,18 @@ int runSelftest(uint64_t seed) {
                 "rubber band OK\n");
   }
 
-  const char* names[4] = {"A1", "A2", "A3", "A4"};
-  const float skills[4] = {0.98f, 0.96f, 0.94f, 0.92f};
-  const float lats[4] = {-4.5f, -1.5f, 1.5f, 4.5f};
-
-  Kart karts[4];
-  AIController ais[4];
-  for (int i = 0; i < 4; i++) {
-    karts[i].id = i;
-    karts[i].name = names[i];
-    karts[i].reset(tr, 0.f, lats[i]);
-    ais[i].reset(skills[i], 0xA111CEu + uint64_t(i) * 7919u);
-  }
-
-  constexpr float dt = 1.f / 60.f;
-  constexpr int kMaxTicks = int(400.f / dt); // 400 s budget
-  int tick = 0;
-  int finished = 0;
-  for (; tick < kMaxTicks; tick++) {
-    float t = float(tick) * dt;
-    for (int i = 0; i < 4; i++) {
-      ais[i].update(karts[i], tr, t, karts[0].progress, 3);
-      karts[i].update(dt, tr, t, 3);
-
-      // Invariants.
-      if (!std::isfinite(karts[i].pos.x) || !std::isfinite(karts[i].pos.z) ||
-          !std::isfinite(karts[i].yaw) || !std::isfinite(karts[i].speed) ||
-          !std::isfinite(karts[i].progress)) {
-        std::printf("[selftest] FAIL: non-finite state, kart %d tick %d\n", i, tick);
-        return 1;
-      }
-      if (std::fabs(karts[i].speed) > 65.f) {
-        // boost top speed = maxSpeed * 1.38 = 57.5 m/s; headroom above it
-        std::printf("[selftest] FAIL: speed %.2f > 65, kart %d tick %d\n",
-                    karts[i].speed, i, tick);
-        return 1;
-      }
-      if (karts[i].progress < -1e-3f ||
-          karts[i].progress >= 3.f * tr.totalLen + 100.f) {
-        std::printf("[selftest] FAIL: progress %.2f out of [0, %.1f), kart %d tick %d\n",
-                    karts[i].progress, 3.f * tr.totalLen + 100.f, i, tick);
-        return 1;
-      }
-      if (karts[i].lapsDone < 0 || karts[i].lapsDone > 3) {
-        std::printf("[selftest] FAIL: lapsDone %d, kart %d\n", karts[i].lapsDone, i);
-        return 1;
-      }
-      if (karts[i].lat > tr.halfWidth + 12.f) {
-        std::printf("[selftest] FAIL: lateral %.2f > %.2f, kart %d tick %d\n",
-                    karts[i].lat, tr.halfWidth + 12.f, i, tick);
-        return 1;
-      }
+  // --- full race sim on EVERY layout (finishability + per-tick invariants).
+  for (int L = 0; L < Track::layoutCount(); L++) {
+    Track raceTr = Track::build(Track::layouts()[L].controlPoints, seed);
+    if (!runRaceSim(raceTr, Track::layouts()[L].name)) {
+      std::printf("[selftest] FAIL: race on '%s' did not finish all karts\n",
+                  Track::layouts()[L].name);
+      return 1;
     }
-    finished = 0;
-    for (int i = 0; i < 4; i++) {
-      finished += karts[i].finished ? 1 : 0;
-      static int prevFinished[4] = {0, 0, 0, 0};
-      static int prevLaps[4] = {0, 0, 0, 0};
-      if (karts[i].finished != prevFinished[i]) {
-        prevFinished[i] = karts[i].finished;
-        std::printf("[selftest] kart %d finished=%d at tick %d t=%.1f laps=%d progress=%.2f finishT=%.1f\n",
-                    i, int(karts[i].finished), tick, t, karts[i].lapsDone,
-                    karts[i].progress, karts[i].finishTime);
-      }
-      if (karts[i].lapsDone != prevLaps[i]) {
-        std::printf("[selftest] kart %d laps %d -> %d at tick %d progress=%.2f spd=%.1f\n",
-                    i, prevLaps[i], karts[i].lapsDone, tick, karts[i].progress,
-                    karts[i].speed);
-        prevLaps[i] = karts[i].lapsDone;
-      }
-    }
-    if (finished == 4) break;
   }
 
-  bool allFinished = finished == 4;
-  std::printf("[selftest] finished: %d/4 karts in %.1f s\n", finished,
-              float(tick) * dt);
-  for (int i = 0; i < 4; i++) {
-    std::printf("[selftest] %s: laps=%d best=%.2fs finish=%s\n", karts[i].name,
-                karts[i].lapsDone,
-                karts[i].bestLap < 1e8f ? karts[i].bestLap : -1.f,
-                karts[i].finished ? "yes" : "no");
-  }
-  std::printf("[selftest] %s\n", allFinished ? "PASS" : "FAIL (not all finished in 400s)");
-  return allFinished ? 0 : 1;
+  std::printf("[selftest] PASS\n");
+  return 0;
 }
 
 } // namespace
@@ -487,6 +497,7 @@ int main(int argc, char** argv) {
   const char* dumpDir = "/tmp/opencode/dump";
   float maxSeconds = 0.f;
   uint64_t seed = 0x1234;
+  int layout = 0;
 
   for (int i = 1; i < argc; i++) {
     std::string a = argv[i];
@@ -497,6 +508,7 @@ int main(int argc, char** argv) {
     else if (a == "--width" && i + 1 < argc) width = uint32_t(std::atoi(argv[++i]));
     else if (a == "--height" && i + 1 < argc) height = uint32_t(std::atoi(argv[++i]));
     else if (a == "--seed" && i + 1 < argc) seed = std::strtoull(argv[++i], nullptr, 10);
+    else if (a == "--layout" && i + 1 < argc) layout = std::atoi(argv[++i]);
     else if (a == "--dump-post") dumpPost = true; // DEBUG: raw AO/depth/scene readback
     else if (a == "--dump-dir" && i + 1 < argc) dumpDir = argv[++i];
     else {
@@ -524,6 +536,7 @@ int main(int argc, char** argv) {
   opts.autoDrive = autoDrive;
   opts.validate = validation;
   opts.seed = seed;
+  opts.layout = layout;
   std::string err;
   if (!game.init(window, width, height, opts, &err)) {
     std::fprintf(stderr, "Game init failed: %s\n", err.c_str());
@@ -531,8 +544,8 @@ int main(int argc, char** argv) {
     SDL_Quit();
     return 1;
   }
-  std::printf("[nitro-kart] initialized (%ux%u, %s drive)\n", width, height,
-              autoDrive ? "auto" : "manual");
+  std::printf("[nitro-kart] initialized (%ux%u, %s drive, layout %d)\n", width, height,
+              autoDrive ? "auto" : "manual", layout);
   if (dumpPost) game.setDumpPost(dumpDir);
 
   game.run(maxSeconds);

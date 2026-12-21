@@ -18,6 +18,7 @@ struct GameOptions {
   bool autoDrive = false; // AI drives the player kart (smoke runs)
   bool validate = false;  // Vulkan validation layers
   uint64_t seed = 0x1234;
+  int layout = 0;         // B1: starting circuit (title-screen picker)
 };
 
 class Game {
@@ -42,6 +43,8 @@ private:
   void renderMinimap(HudBatcher& hud);
   void postStep(); // audio + HUD messages after race_.step
   void startRace();
+  void computeBounds();       // track bbox for the orbit camera + minimap
+  void selectLayout(int idx); // B1: rebuild track + world mesh for a circuit
 
   Renderer renderer_;
   AudioEngine audio_;
