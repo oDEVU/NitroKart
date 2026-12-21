@@ -72,6 +72,47 @@ add_shader_pair(sky)
 add_shader_pair(hud)
 
 # ---------------------------------------------------------------------------
+# Post-process shaders: one shared fullscreen-triangle vertex shader
+# (post.vert) + bright / blur / composite fragment shaders. The bloom chain
+# (bright -> blur H -> blur V -> composite) all share post.vert.
+# ---------------------------------------------------------------------------
+set(POST_V_SRC ${SHADER_DIR}/post.vert)
+set(POST_V_SPIV ${GEN_DIR}/post_vert.spv)
+set(POST_V_HDR ${GEN_DIR}/post_vert.h)
+add_custom_command(
+  OUTPUT ${POST_V_SPIV}
+  COMMAND ${GLSLANG_VALIDATOR} -V --target-env vulkan1.2 ${POST_V_SRC} -o ${POST_V_SPIV}
+  DEPENDS ${POST_V_SRC} ${GLSLANG_VALIDATOR}
+  COMMENT "Compiling post.vert"
+)
+add_custom_command(
+  OUTPUT ${POST_V_HDR}
+  COMMAND ${NODE_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tools/spv2h.cjs ${POST_V_SPIV} post_vert ${POST_V_HDR}
+  DEPENDS ${POST_V_SPIV} ${CMAKE_SOURCE_DIR}/tools/spv2h.cjs
+  COMMENT "Generating post_vert.h"
+)
+set(POST_HDRS ${POST_V_HDR})
+foreach(POST_F bright blur composite)
+  set(F_SRC ${SHADER_DIR}/${POST_F}.frag)
+  set(F_SPIV ${GEN_DIR}/${POST_F}_frag.spv)
+  set(F_HDR ${GEN_DIR}/${POST_F}_frag.h)
+  add_custom_command(
+    OUTPUT ${F_SPIV}
+    COMMAND ${GLSLANG_VALIDATOR} -V --target-env vulkan1.2 ${F_SRC} -o ${F_SPIV}
+    DEPENDS ${F_SRC} ${GLSLANG_VALIDATOR}
+    COMMENT "Compiling ${POST_F}.frag"
+  )
+  add_custom_command(
+    OUTPUT ${F_HDR}
+    COMMAND ${NODE_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tools/spv2h.cjs ${F_SPIV} ${POST_F}_frag ${F_HDR}
+    DEPENDS ${F_SPIV} ${CMAKE_SOURCE_DIR}/tools/spv2h.cjs
+    COMMENT "Generating ${POST_F}_frag.h"
+  )
+  list(APPEND POST_HDRS ${F_HDR})
+endforeach()
+add_custom_target(shaders_post DEPENDS ${POST_HDRS})
+
+# ---------------------------------------------------------------------------
 # Embedded models: OBJ(+MTL) -> C header via tools/obj2h.cjs
 # All assets are CC0 — sources and licenses in assets/README.md.
 # add_model(<name> <asset-relative.obj> [extra obj2h flags...])
@@ -126,7 +167,7 @@ target_include_directories(nitro-kart PRIVATE
 )
 
 add_dependencies(nitro-kart
-  shaders_scene shaders_sky shaders_hud
+  shaders_scene shaders_sky shaders_hud shaders_post
   models_kart_model models_tree_model_1 models_tree_model_2
   models_rock_model_1 models_rock_model_3 models_tallrock_model
   models_grass_model models_plant_model_2 models_plant_model_3)

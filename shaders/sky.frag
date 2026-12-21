@@ -31,7 +31,7 @@ void main() {
                     + ubo.camRight.xyz * ndc.x * ubo.timePad.z
                     + ubo.camUp.xyz    * ndc.y * ubo.timePad.y);
 
-  vec3 zenith  = vec3(0.24, 0.48, 0.92);
+  vec3 zenith  = vec3(0.30, 0.52, 0.86); // v2: softer sky blue
   vec3 horizon = ubo.fog.xyz;
   vec3 col = mix(horizon, zenith, smoothstep(-0.08, 0.45, rd.y));
 
@@ -41,15 +41,11 @@ void main() {
   }
 
   float s = max(dot(rd, ubo.lightDir.xyz), 0.0);
-  col += vec3(1.00, 0.95, 0.70) * pow(s, 350.0) * 1.2;  // sun disc
-  col += vec3(1.00, 0.85, 0.55) * pow(s, 10.0) * 0.18;  // halo
+  col += vec3(1.00, 0.95, 0.70) * pow(s, 350.0) * 1.2;  // sun disc (bright —
+  col += vec3(1.00, 0.85, 0.55) * pow(s, 10.0) * 0.18;  // bloom bright-pass
+                                                         // picks the sun up)
 
-  // Same gentle vignette as the scene pass, so sky and geometry darken
-  // consistently toward the corners.
-  vec2 sc = gl_FragCoord.xy / ubo.screen.xy;
-  vec2 d2 = sc * 2.0 - 1.0;
-  float vig = 1.0 - 0.20 * pow(dot(d2, d2) * 0.5, 2.5);
-  col *= vig;
+  // Vignette moved to the composite pass (applies to scene + sky together).
 
   outColor = vec4(col, 1.0);
 }

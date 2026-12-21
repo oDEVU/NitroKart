@@ -4,6 +4,7 @@
 #include <SDL3/SDL.h>
 #include <cstring>
 #include <cstdio>
+#include <algorithm>
 
 // Generated SPIR-V headers (from build dir)
 #include "scene_vert.h"
@@ -12,6 +13,10 @@
 #include "sky_frag.h"
 #include "hud_vert.h"
 #include "hud_frag.h"
+#include "post_vert.h"
+#include "bright_frag.h"
+#include "blur_frag.h"
+#include "composite_frag.h"
 
 namespace nk {
 
@@ -117,7 +122,8 @@ bool Renderer::createPipelines(std::string* err) {
   auto makePipe = [&](const uint32_t* vWords, uint32_t vLen, const uint32_t* fWords,
                       uint32_t fLen, VkPipelineLayout layout,
                       const VkPipelineVertexInputStateCreateInfo* vin, bool cullBack,
-                      bool depthTest, bool depthWrite, VkPipeline* out) -> bool {
+                      bool depthTest, bool depthWrite, VkRenderPass rp,
+                      VkPipeline* out) -> bool {
     VkShaderModuleCreateInfo vci{}, fci{};
     writeSPIRV(vci, vWords, vLen);
     writeSPIRV(fci, fWords, fLen);
@@ -151,7 +157,7 @@ bool Renderer::createPipelines(std::string* err) {
     gi.pColorBlendState = &cb;
     gi.pDynamicState = &dyn;
     gi.layout = layout;
-    gi.renderPass = ctx_.renderPass();
+    gi.renderPass = rp;
     gi.subpass = 0;
 
     rs.cullMode = cullBack ? VK_CULL_MODE_BACK_BIT : VK_CULL_MODE_NONE;
@@ -219,18 +225,76 @@ bool Renderer::createPipelines(std::string* err) {
   emptyVI.sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO;
 
   if (!makePipe(scene_vert_spv, scene_vert_spv_len, scene_frag_spv, scene_frag_spv_len,
-                sceneLayout_, &sceneVI, true, true, true, &scenePipe_)) {
+                sceneLayout_, &sceneVI, true, true, true, ctx_.renderPass(), &scenePipe_)) {
     *err = "scene pipeline failed";
     return false;
   }
   if (!makePipe(sky_vert_spv, sky_vert_spv_len, sky_frag_spv, sky_frag_spv_len,
-                sceneLayout_, &emptyVI, false, false, false, &skyPipe_)) {
+                sceneLayout_, &emptyVI, false, false, false, ctx_.renderPass(), &skyPipe_)) {
     *err = "sky pipeline failed";
     return false;
   }
+  // HUD is drawn inside the composite render pass (after the fullscreen
+  // triangle), so it lands on top of the post-processed scene and never
+  // blooms. Same pipeline state as before, just a different render pass.
   if (!makePipe(hud_vert_spv, hud_vert_spv_len, hud_frag_spv, hud_frag_spv_len,
-                hudLayout_, &hudVI, false, false, false, &hudPipe_)) {
+                hudLayout_, &hudVI, false, false, false, ctx_.compositeRenderPass(), &hudPipe_)) {
     *err = "hud pipeline failed";
+    return false;
+  }
+
+  // --- post-process pipelines (bright / blur / composite) ---
+  // post layout 1: set0 = 1 sampler, push = vec4 params (bright + blur).
+  {
+    VkPushConstantRange pc{};
+    pc.stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
+    pc.offset = 0;
+    pc.size = 16;
+    VkDescriptorSetLayout ds = ctx_.post1SetLayout();
+    VkPipelineLayoutCreateInfo li{};
+    li.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
+    li.setLayoutCount = 1;
+    li.pSetLayouts = &ds;
+    li.pushConstantRangeCount = 1;
+    li.pPushConstantRanges = &pc;
+    if (vkCreatePipelineLayout(ctx_.device(), &li, nullptr, &post1Layout_) != VK_SUCCESS) {
+      *err = "post1 layout failed";
+      return false;
+    }
+  }
+  // post layout 2: set0 = 2 samplers, push = params + screenRes (composite).
+  {
+    VkPushConstantRange pc{};
+    pc.stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
+    pc.offset = 0;
+    pc.size = 32;
+    VkDescriptorSetLayout ds = ctx_.post2SetLayout();
+    VkPipelineLayoutCreateInfo li{};
+    li.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
+    li.setLayoutCount = 1;
+    li.pSetLayouts = &ds;
+    li.pushConstantRangeCount = 1;
+    li.pPushConstantRanges = &pc;
+    if (vkCreatePipelineLayout(ctx_.device(), &li, nullptr, &post2Layout_) != VK_SUCCESS) {
+      *err = "post2 layout failed";
+      return false;
+    }
+  }
+  // bright / blur share post.vert (fullscreen triangle, no vertex input);
+  // composite likewise. All: no cull, no depth.
+  if (!makePipe(post_vert_spv, post_vert_spv_len, bright_frag_spv, bright_frag_spv_len,
+                post1Layout_, &emptyVI, false, false, false, ctx_.postRenderPass(), &brightPipe_)) {
+    *err = "bright pipeline failed";
+    return false;
+  }
+  if (!makePipe(post_vert_spv, post_vert_spv_len, blur_frag_spv, blur_frag_spv_len,
+                post1Layout_, &emptyVI, false, false, false, ctx_.postRenderPass(), &blurPipe_)) {
+    *err = "blur pipeline failed";
+    return false;
+  }
+  if (!makePipe(post_vert_spv, post_vert_spv_len, composite_frag_spv, composite_frag_spv_len,
+                post2Layout_, &emptyVI, false, false, false, ctx_.compositeRenderPass(), &compositePipe_)) {
+    *err = "composite pipeline failed";
     return false;
   }
   return true;
@@ -240,10 +304,15 @@ void Renderer::destroyPipelines() {
   if (scenePipe_ != VK_NULL_HANDLE) vkDestroyPipeline(ctx_.device(), scenePipe_, nullptr);
   if (skyPipe_ != VK_NULL_HANDLE) vkDestroyPipeline(ctx_.device(), skyPipe_, nullptr);
   if (hudPipe_ != VK_NULL_HANDLE) vkDestroyPipeline(ctx_.device(), hudPipe_, nullptr);
-  scenePipe_ = skyPipe_ = hudPipe_ = VK_NULL_HANDLE;
+  if (brightPipe_ != VK_NULL_HANDLE) vkDestroyPipeline(ctx_.device(), brightPipe_, nullptr);
+  if (blurPipe_ != VK_NULL_HANDLE) vkDestroyPipeline(ctx_.device(), blurPipe_, nullptr);
+  if (compositePipe_ != VK_NULL_HANDLE) vkDestroyPipeline(ctx_.device(), compositePipe_, nullptr);
+  scenePipe_ = skyPipe_ = hudPipe_ = brightPipe_ = blurPipe_ = compositePipe_ = VK_NULL_HANDLE;
   if (sceneLayout_ != VK_NULL_HANDLE) vkDestroyPipelineLayout(ctx_.device(), sceneLayout_, nullptr);
   if (hudLayout_ != VK_NULL_HANDLE) vkDestroyPipelineLayout(ctx_.device(), hudLayout_, nullptr);
-  sceneLayout_ = hudLayout_ = VK_NULL_HANDLE;
+  if (post1Layout_ != VK_NULL_HANDLE) vkDestroyPipelineLayout(ctx_.device(), post1Layout_, nullptr);
+  if (post2Layout_ != VK_NULL_HANDLE) vkDestroyPipelineLayout(ctx_.device(), post2Layout_, nullptr);
+  sceneLayout_ = hudLayout_ = post1Layout_ = post2Layout_ = VK_NULL_HANDLE;
 }
 
 bool Renderer::createHudBuffers() {
@@ -305,7 +374,9 @@ void Renderer::destroyHudBuffers() {
 bool Renderer::beginFrame(const SceneUBO& ubo, uint32_t* imageIndexOut) {
   frame_ = ctx_.currentFrame();
   std::memcpy(ctx_.uniformPointer(frame_), &ubo, sizeof(SceneUBO));
-  return ctx_.beginFrame(imageIndexOut);
+  bool ok = ctx_.beginFrame(imageIndexOut);
+  imageIndex_ = *imageIndexOut; // remember for the composite framebuffer
+  return ok;
 }
 
 void Renderer::drawSky() {
@@ -336,19 +407,138 @@ void Renderer::drawMesh(const Mesh& mesh, const Mat4& model, const Vec4& tint) {
   vkCmdDraw(cb, mesh.vertexCount, 1, 0, 0);
 }
 
-void Renderer::drawHud(const std::vector<HudVertex>& verts) {
-  if (verts.empty()) return;
-  if (verts.size() > kHudCapacity) return; // drop oversized HUD (shouldn't happen)
-  std::memcpy(hudPtrs_[frame_], verts.data(), verts.size() * sizeof(HudVertex));
+// --------------------------------------------------------------------------
+// Post-process chain: bright -> blur H -> blur V -> composite (+ HUD).
+//
+// The scene pass (begun in beginFrame, drawn by drawSky/drawMesh) renders
+// into the offscreen colour image. This function:
+//   1. ends the scene pass (offscreen -> SHADER_READ for the bright pass),
+//   2. runs the bloom chain at half res (bright -> A, blurH: A -> B,
+//      blurV: B -> C),
+//   3. runs the composite (offscreen + bloomC + saturation + vignette) into
+//      the swapchain and draws the HUD in the SAME pass on top (so HUD text
+//      never blooms),
+//   4. ends the composite pass (swapchain -> PRESENT_SRC).
+//
+// Explicit image barriers sit between passes: the render-pass-end implicit
+// dependency has dstAccessMask=0, so it does not by itself make a written
+// image visible to a later pass that samples it through a descriptor.
+// --------------------------------------------------------------------------
+
+void Renderer::runPost(const std::vector<HudVertex>& hudVerts) {
   VkCommandBuffer cb = ctx_.commandBuffer(frame_);
-  vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, hudPipe_);
-  VkDescriptorSet hudSet = ctx_.hudDescriptorSet();
-  vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, hudLayout_, 0, 1,
-                          &hudSet, 0, nullptr);
-  VkBuffer buf = hudBuffers_[frame_];
-  VkDeviceSize offset = 0;
-  vkCmdBindVertexBuffers(cb, 0, 1, &buf, &offset);
-  vkCmdDraw(cb, (uint32_t)verts.size(), 1, 0, 0);
+  const VkExtent2D full = ctx_.extent();
+  const VkExtent2D half{std::max(1u, full.width / 2), std::max(1u, full.height / 2)};
+
+  // Begin a post render pass (loadOp=DONT_CARE -> no clear values) + set the
+  // viewport/scissor to the target extent.
+  auto beginPass = [&](VkRenderPass rp, VkFramebuffer fb, VkExtent2D ext) {
+    VkRenderPassBeginInfo rpi{};
+    rpi.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
+    rpi.renderPass = rp;
+    rpi.framebuffer = fb;
+    rpi.renderArea = {{0, 0}, ext};
+    rpi.clearValueCount = 0;
+    rpi.pClearValues = nullptr;
+    vkCmdBeginRenderPass(cb, &rpi, VK_SUBPASS_CONTENTS_INLINE);
+    VkViewport vp{};
+    vp.x = 0; vp.y = 0;
+    vp.width = static_cast<float>(ext.width);
+    vp.height = static_cast<float>(ext.height);
+    vp.minDepth = 0.0f; vp.maxDepth = 1.0f;
+    vkCmdSetViewport(cb, 0, 1, &vp);
+    VkRect2D sc{{0, 0}, ext};
+    vkCmdSetScissor(cb, 0, 1, &sc);
+  };
+
+  // Barrier: image written as a color attachment (previous pass) -> sampled
+  // by a fragment shader (next pass). Layout is already SHADER_READ (the
+  // previous pass's finalLayout), so this is a pure access/stage dependency.
+  auto syncRead = [&](VkImage img) {
+    VkImageMemoryBarrier bar{};
+    bar.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+    bar.srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+    bar.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+    bar.oldLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    bar.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    bar.image = img;
+    bar.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+    vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+                         VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0,
+                         0, nullptr, 0, nullptr, 1, &bar);
+  };
+
+  // --- 1. end the scene pass ---
+  vkCmdEndRenderPass(cb);
+  syncRead(ctx_.offscreenImage()); // scene wrote offscreen; bright reads it
+
+  // --- 2a. bright pass: offscreen -> bloomA (soft-knee threshold) ---
+  beginPass(ctx_.postRenderPass(), ctx_.bloomFramebufferA(), half);
+  vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, brightPipe_);
+  VkDescriptorSet brightSet = ctx_.brightSet();
+  vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, post1Layout_, 0, 1,
+                          &brightSet, 0, nullptr);
+  struct BrightPush { Vec4 params; } bp{Vec4{0.65f, 0.35f, 0.f, 0.f}}; // threshold, knee
+  vkCmdPushConstants(cb, post1Layout_, VK_SHADER_STAGE_FRAGMENT_BIT, 0,
+                     sizeof(bp), &bp);
+  vkCmdDraw(cb, 3, 1, 0, 0);
+  vkCmdEndRenderPass(cb);
+  syncRead(ctx_.bloomAImage());
+
+  // --- 2b. blur H: bloomA -> bloomB ---
+  beginPass(ctx_.postRenderPass(), ctx_.bloomFramebufferB(), half);
+  vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, blurPipe_);
+  VkDescriptorSet blurA = ctx_.blurSetA();
+  vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, post1Layout_, 0, 1,
+                          &blurA, 0, nullptr);
+  struct BlurPush { Vec4 params; } buh{Vec4{2.0f / float(half.width), 0.f, 0.f, 0.f}};
+  vkCmdPushConstants(cb, post1Layout_, VK_SHADER_STAGE_FRAGMENT_BIT, 0,
+                     sizeof(buh), &buh);
+  vkCmdDraw(cb, 3, 1, 0, 0);
+  vkCmdEndRenderPass(cb);
+  syncRead(ctx_.bloomBImage());
+
+  // --- 2c. blur V: bloomB -> bloomC ---
+  beginPass(ctx_.postRenderPass(), ctx_.bloomFramebufferC(), half);
+  vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, blurPipe_);
+  VkDescriptorSet blurB = ctx_.blurSetB();
+  vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, post1Layout_, 0, 1,
+                          &blurB, 0, nullptr);
+  struct BlurPushV { Vec4 params; } buv{Vec4{0.f, 2.0f / float(half.height), 0.f, 0.f}};
+  vkCmdPushConstants(cb, post1Layout_, VK_SHADER_STAGE_FRAGMENT_BIT, 0,
+                     sizeof(buv), &buv);
+  vkCmdDraw(cb, 3, 1, 0, 0);
+  vkCmdEndRenderPass(cb);
+  syncRead(ctx_.bloomCImage());
+
+  // --- 3. composite (+ HUD) into the swapchain ---
+  beginPass(ctx_.compositeRenderPass(), ctx_.compositeFramebuffer(imageIndex_), full);
+  vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, compositePipe_);
+  VkDescriptorSet compSet = ctx_.compositeSet();
+  vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, post2Layout_, 0, 1,
+                          &compSet, 0, nullptr);
+  struct CompPush { Vec4 params; Vec4 screenRes; } cp{
+      Vec4{0.55f, 1.12f, 0.f, 0.f}, // bloom strength, saturation
+      Vec4{float(full.width), float(full.height), 0.f, 0.f}};
+  vkCmdPushConstants(cb, post2Layout_, VK_SHADER_STAGE_FRAGMENT_BIT, 0,
+                     sizeof(cp), &cp);
+  vkCmdDraw(cb, 3, 1, 0, 0); // fullscreen triangle
+
+  // HUD in the same pass (pipeline switch); opaque glyphs over the scene.
+  if (!hudVerts.empty() && hudVerts.size() <= kHudCapacity) {
+    std::memcpy(hudPtrs_[frame_], hudVerts.data(), hudVerts.size() * sizeof(HudVertex));
+    vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, hudPipe_);
+    VkDescriptorSet hudSet = ctx_.hudDescriptorSet();
+    vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, hudLayout_, 0, 1,
+                            &hudSet, 0, nullptr);
+    VkBuffer buf = hudBuffers_[frame_];
+    VkDeviceSize offset = 0;
+    vkCmdBindVertexBuffers(cb, 0, 1, &buf, &offset);
+    vkCmdDraw(cb, (uint32_t)hudVerts.size(), 1, 0, 0);
+  }
+
+  // --- 4. end the composite pass (swapchain -> PRESENT_SRC) ---
+  vkCmdEndRenderPass(cb);
 }
 
 void Renderer::endFrame(uint32_t frame, uint32_t imageIndex) {

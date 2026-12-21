@@ -48,16 +48,20 @@ static Vec3 catmullClosed(const std::vector<Vec3>& pts, float u) {
 }
 
 // Append an embedded CC0 model (see assets/README.md) into a MeshBuilder at
-// world position `p`, yaw-rotated by `rot`. Colours come from the model's
-// MTL palette; normals rotate with the model. Material coeff stays 0
-// (matte) — vegetation/rocks don't catch the fresnel rim.
-static void addModelAt(MeshBuilder& mb, const ModelData& m, Vec3 p, float rot) {
+// world position `p`, uniformly scaled by `scale`, yaw-rotated by `rot`.
+// Colours come from the model's MTL palette; normals rotate with the model
+// (uniform scale leaves normal directions unchanged). All models are baked
+// with their base/root at y=0, so scaling keeps them planted on the terrain.
+// Material coeff stays 0 (matte) — vegetation/rocks don't catch the fresnel.
+static void addModelAt(MeshBuilder& mb, const ModelData& m, Vec3 p, float rot,
+                       float scale = 1.0f) {
   Mat4 R = Mat4::rotationY(rot);
   mb.verts.reserve(mb.verts.size() + m.nTris * 3);
   for (uint32_t t = 0; t < m.nTris; t++) {
     for (int k = 0; k < 3; k++) {
       uint32_t vi = m.idx[t * 3 + k];
-      Vec3 local{m.pos[vi * 3], m.pos[vi * 3 + 1], m.pos[vi * 3 + 2]};
+      Vec3 local{m.pos[vi * 3] * scale, m.pos[vi * 3 + 1] * scale,
+                 m.pos[vi * 3 + 2] * scale};
       Vec3 nrm{m.nrm[vi * 3], m.nrm[vi * 3 + 1], m.nrm[vi * 3 + 2]};
       int mid = m.matIds[vi];
       Vec4 col{m.matColors[mid * 3], m.matColors[mid * 3 + 1],
@@ -116,19 +120,22 @@ Track Track::build(const std::vector<Vec3>& controlPoints, uint64_t seed) {
     minZ = std::min(minZ, p.z); maxZ = std::max(maxZ, p.z);
   }
 
-  // --- ground: gently rolling terrain ---
-  // v1 was one flat grass quad (and before that, no ground at all). Now a
-  // tessellated grid: height = three smooth sine waves, faded to flat
-  // inside the track corridor (11 m -> 40 m from the centerline) so the
-  // road stays perfectly level. Where terrain meets the road it sits 2 cm
-  // below (no z-fighting). Smooth normals from central differences; the
-  // outer edge blends into the horizon colour via distance fog.
+  // --- ground: rolling terrain ---
+  // v1 was one flat grass quad. The content pass added gentle sine-wave
+  // hills; this pass makes them clearly visible: bigger amplitude, shorter
+  // wavelengths and a tighter fade corridor (flat inside ~9 m of the
+  // centerline, full hills by ~32 m) so the ground visibly rises/falls
+  // around the track while the road itself stays perfectly level. The
+  // terrain extends well past the track (MARGIN) so hills read in the
+  // distance. Smooth normals from central differences; the outer edge
+  // blends into the horizon colour via distance fog.
   {
-    const float MARGIN = 260.0f, CELL = 12.0f, EPS = 1.0f;
+    const float MARGIN = 300.0f, CELL = 12.0f, EPS = 1.0f;
     float x0 = minX - MARGIN, z0 = minZ - MARGIN;
     int nx = (int)std::ceil((maxX + MARGIN - x0) / CELL);
     int nz = (int)std::ceil((maxZ + MARGIN - z0) / CELL);
-    const Vec4 grass{0.15f, 0.40f, 0.18f, 1};
+    // v2 palette: softer, brighter grass than the v1 dark green
+    const Vec4 grass{0.26f, 0.50f, 0.27f, 1};
     auto gh = [&](float x, float z) { return tr.groundHeight(x, z); };
     auto nAt = [&](float x, float z) {
       float dhdx = (gh(x + EPS, z) - gh(x - EPS, z)) / (2 * EPS);
@@ -158,10 +165,11 @@ Track Track::build(const std::vector<Vec3>& controlPoints, uint64_t seed) {
   }
 
   // --- road ---
-  const Vec4 asphalt{0.13f, 0.13f, 0.16f, 1};
-  const Vec4 asphaltAlt{0.16f, 0.16f, 0.19f, 1};
-  const Vec4 curbRed{0.80f, 0.14f, 0.12f, 1};
-  const Vec4 curbWhite{0.88f, 0.88f, 0.90f, 1};
+  // v2 palette: softer asphalt/curbs (composite adds saturation back)
+  const Vec4 asphalt{0.17f, 0.17f, 0.21f, 1};
+  const Vec4 asphaltAlt{0.21f, 0.21f, 0.25f, 1};
+  const Vec4 curbRed{0.66f, 0.24f, 0.20f, 1};
+  const Vec4 curbWhite{0.86f, 0.86f, 0.88f, 1};
   const float curbW = 0.7f;
   for (uint32_t i = 0; i < tr.sampleCount; i++) {
     uint32_t j = (i + 1) % tr.sampleCount;
@@ -248,53 +256,74 @@ Track Track::build(const std::vector<Vec3>& controlPoints, uint64_t seed) {
   //  start view. Scenery is now: grass + trees + rocks. See docs/PROGRESS.md.)
 
   // --- scenery: trees, rocks, grass tufts & plants (real CC0 models) ---
-  // v1 used procedural box-trees and box-rocks; the content pass replaces
-  // them with embedded models (Kenney 3D Nature Pack — see
-  // assets/README.md). Everything is planted on the terrain height, so
-  // scenery follows the gentle ground elevation.
+  // Kenney 3D Nature Pack (see assets/README.md), planted on the terrain
+  // height so vegetation follows the hills. This pass makes the world feel
+  // alive: trees are scaled up ~2-3.4x (clearly bigger than the karts, with
+  // per-tree size variation), counts are much higher, and props are spread
+  // across the rolling terrain (not just hugging the track) so the elevation
+  // reads clearly. Everything stays clear of the road corridor.
   {
     Rng rng(seed);
-    float margin = 55.0f;
+    const float margin = 150.0f; // scenery spread across the hills
     auto farEnough = [&](Vec3 p) {
       int idx = tr.nearestIndex(p);
       return tr.lateralDistance(p, idx) > tr.halfWidth + 7.0f;
     };
-    // trees: alternate Tree_01 / Tree_02, random yaw
+    // trees: alternate Tree_01 / Tree_02, random yaw + size (2.0x-3.4x)
     int placed = 0, tries = 0;
-    while (placed < 42 && tries < 400) {
+    while (placed < 130 && tries < 1600) {
       tries++;
-      Vec3 p{rng.range(minX - margin, maxX + margin), 0, rng.range(minZ - margin, maxZ + margin)};
+      Vec3 p{rng.range(minX - margin, maxX + margin), 0,
+             rng.range(minZ - margin, maxZ + margin)};
       if (!farEnough(p)) continue;
       float y = tr.groundHeight(p.x, p.z);
       const ModelData& m = (placed % 2) ? tree_model_2 : tree_model_1;
-      addModelAt(mb, m, Vec3{p.x, y, p.z}, rng.range(0.0f, 2.0f * kPi));
+      addModelAt(mb, m, Vec3{p.x, y, p.z}, rng.range(0.0f, 2.0f * kPi),
+                 rng.range(2.0f, 3.4f));
       placed++;
     }
-    // rocks: three shapes (small, medium, tall)
+    // rocks: three shapes (small, medium, tall), varied scale, scattered
     placed = 0; tries = 0;
-    while (placed < 26 && tries < 300) {
+    while (placed < 90 && tries < 1200) {
       tries++;
-      Vec3 p{rng.range(minX - margin, maxX + margin), 0, rng.range(minZ - margin, maxZ + margin)};
+      Vec3 p{rng.range(minX - margin, maxX + margin), 0,
+             rng.range(minZ - margin, maxZ + margin)};
       if (!farEnough(p)) continue;
       float y = tr.groundHeight(p.x, p.z);
       const ModelData& m = (placed % 3 == 0) ? rock_model_1
                          : (placed % 3 == 1) ? rock_model_3 : tallrock_model;
-      addModelAt(mb, m, Vec3{p.x, y, p.z}, rng.range(0.0f, 2.0f * kPi));
+      addModelAt(mb, m, Vec3{p.x, y, p.z}, rng.range(0.0f, 2.0f * kPi),
+                 rng.range(0.9f, 1.7f));
       placed++;
     }
-    // grass tufts + plants: line the trackside band (flat corridor, so
-    // they sit right at the edge of the rolling terrain)
+    // grass tufts + plants lining the trackside band (lush shoulders)
     placed = 0; tries = 0;
-    while (placed < 48 && tries < 600) {
+    while (placed < 120 && tries < 1500) {
       tries++;
-      Vec3 p{rng.range(minX - margin, maxX + margin), 0, rng.range(minZ - margin, maxZ + margin)};
+      Vec3 p{rng.range(minX - margin, maxX + margin), 0,
+             rng.range(minZ - margin, maxZ + margin)};
       int idx = tr.nearestIndex(p);
       float lat = tr.lateralDistance(p, idx);
-      if (lat < tr.halfWidth + 1.5f || lat > tr.halfWidth + 40.0f) continue;
+      if (lat < tr.halfWidth + 1.5f || lat > tr.halfWidth + 45.0f) continue;
       float y = tr.groundHeight(p.x, p.z);
       const ModelData& m = (placed % 3 == 2) ? plant_model_2
                          : (placed % 3 == 0) ? plant_model_3 : grass_model;
-      addModelAt(mb, m, Vec3{p.x, y, p.z}, rng.range(0.0f, 2.0f * kPi));
+      addModelAt(mb, m, Vec3{p.x, y, p.z}, rng.range(0.0f, 2.0f * kPi),
+                 rng.range(0.8f, 1.4f));
+      placed++;
+    }
+    // extra ground props scattered out on the hills (fill the terrain)
+    placed = 0; tries = 0;
+    while (placed < 90 && tries < 1200) {
+      tries++;
+      Vec3 p{rng.range(minX - margin, maxX + margin), 0,
+             rng.range(minZ - margin, maxZ + margin)};
+      if (!farEnough(p)) continue;
+      float y = tr.groundHeight(p.x, p.z);
+      const ModelData& m = (placed % 3 == 2) ? plant_model_2
+                         : (placed % 3 == 0) ? plant_model_3 : grass_model;
+      addModelAt(mb, m, Vec3{p.x, y, p.z}, rng.range(0.0f, 2.0f * kPi),
+                 rng.range(0.8f, 1.4f));
       placed++;
     }
   }
@@ -339,16 +368,17 @@ float Track::lateralDistance(const Vec3& pos, int i) const {
 }
 
 float Track::groundHeight(float x, float z) const {
-  // Gentle rolling terrain: three sine waves (wavelengths ~80-300 m,
-  // amplitude <= ~1.6 m), faded to flat inside the track corridor so the
-  // road stays perfectly level. The -0.02 keeps the terrain 2 cm below
-  // the road surface where they meet (no z-fighting).
+  // Rolling terrain: three sine waves (wavelengths ~155-300 m, combined
+  // amplitude <= ~3.5 m) so hills are clearly visible around the track.
+  // Faded to flat inside the corridor (flat within 9 m of the centerline,
+  // full hills by 32 m) so the road stays perfectly level. The -0.02 keeps
+  // the terrain 2 cm below the road surface where they meet (no z-fighting).
   float dt = lateralDistance(Vec3{x, 0, z}, nearestIndex(Vec3{x, 0, z}));
-  float t = std::clamp((dt - 11.0f) / 29.0f, 0.0f, 1.0f);
+  float t = std::clamp((dt - 9.0f) / 23.0f, 0.0f, 1.0f);
   float fade = t * t * (3.0f - 2.0f * t); // smoothstep
-  float w = 0.90f * std::sin(x * 0.011f + 1.3f) * std::cos(z * 0.013f) +
-            0.50f * std::sin((x + z) * 0.007f + 0.8f) +
-            0.25f * std::cos(x * 0.023f - z * 0.017f);
+  float w = 1.90f * std::sin(x * 0.034f + 1.3f) * std::cos(z * 0.028f) +
+            1.10f * std::sin((x + z) * 0.021f + 0.8f) +
+            0.55f * std::cos(x * 0.040f - z * 0.031f);
   return w * fade - 0.02f;
 }
 
@@ -434,13 +464,21 @@ std::vector<Vertex> Track::buildKartMesh(Vec4 color) {
   // Real kart: "Racing Kart" (CC0 — see assets/README.md), embedded at
   // 0.55 scale with the wheels touching y=0. The model ships nose-toward
   // -X (playtest: karts drove backwards), so a 180° yaw is baked in here;
-  // the game then rotates by kart yaw and the nose leads. Material roles,
-  // by MTL name:
-  //   Grey_-_40  body paint     -> kart colour          (fresnel 0.55)
-  //   Grey_-_20  wing/seat trim -> darker shade         (fresnel 0.50)
-  //   Grey_-_60  chassis metal  -> grey steel           (fresnel 0.80)
-  //   Grey_-_80  wheels & hubs  -> dark rubber/steel    (fresnel 1.00)
-  //   Blue       accent stripe  -> kept from the model  (fresnel 0.55)
+  // the game then rotates by kart yaw and the nose leads.
+  //
+  // Material roles, by MTL name — with one spatial refinement. The tires
+  // share the body-paint material (Grey_-_40), so a material-only mapping
+  // paints the tires in the kart colour (the v1.1 look). In baked coords
+  // the body paint sits at |z| <= 0.37 and the tires at |z| >= 0.47 — a
+  // clean gap (the Grey_-_80 hubs are entirely |z| >= 0.46) — so |z| > 0.42
+  // marks the wheel zone (rotationY(kPi) preserves |z|, so the test runs on
+  // baked coords before the flip):
+  //   Grey_-_40, |z| <= 0.42  body paint  -> kart colour    (fresnel 0.55)
+  //   Grey_-_40, |z| >  0.42  tires       -> dark rubber    (fresnel 0.20)
+  //   Grey_-_80               wheel hubs  -> bright steel   (fresnel 0.85)
+  //   Grey_-_60               chassis     -> grey steel     (fresnel 0.80)
+  //   Grey_-_20               wing trim   -> darker shade   (fresnel 0.50)
+  //   Blue                    accent      -> from the model palette
   const ModelData& m = kart_model;
   auto matId = [&](const char* name) -> int {
     for (uint32_t i = 0; i < m.nMats; i++)
@@ -449,21 +487,27 @@ std::vector<Vertex> Track::buildKartMesh(Vec4 color) {
   };
   const int iBody = matId("Grey_-_40"), iWing = matId("Grey_-_20"),
             iChassis = matId("Grey_-_60"), iWheel = matId("Grey_-_80");
-  const Vec4 tire{0.12f, 0.12f, 0.14f, 1};
+  const Vec4 tire{0.10f, 0.10f, 0.12f, 1};
+  const Vec4 hub{0.50f, 0.52f, 0.56f, 1};
   const Vec4 steel{0.33f, 0.34f, 0.38f, 1};
   const Mat4 face = Mat4::rotationY(kPi); // model faces -X; flip to +X
   for (uint32_t t = 0; t < m.nTris; t++) {
     for (int k = 0; k < 3; k++) {
       uint32_t vi = m.idx[t * 3 + k];
       int mid = m.matIds[vi];
+      bool wheelZone = std::fabs(m.pos[vi * 3 + 2]) > 0.42f;
       Vec4 col;
       float mat;
-      if (mid == iWheel) {
-        col = tire; mat = 1.0f;
+      if (mid == iBody) {
+        if (wheelZone) {
+          col = tire; mat = 0.20f; // tires: dark matte rubber
+        } else {
+          col = color; mat = 0.55f; // body paint: the kart colour
+        }
+      } else if (mid == iWheel) {
+        col = hub; mat = 0.85f; // hub caps: bright steel, catches the rim
       } else if (mid == iChassis) {
         col = steel; mat = 0.8f;
-      } else if (mid == iBody) {
-        col = color; mat = 0.55f;
       } else if (mid == iWing) {
         col = Vec4{color.x * 0.5f, color.y * 0.5f, color.z * 0.5f, 1};
         mat = 0.5f;

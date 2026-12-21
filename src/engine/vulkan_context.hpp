@@ -54,11 +54,43 @@ public:
   uint32_t imageCount() const { return imageCount_; }
   VkExtent2D extent() const { return extent_; }
   VkFormat surfaceFormat() const { return format_; }
-  VkRenderPass renderPass() const { return renderPass_; }
+  VkRenderPass renderPass() const { return renderPass_; } // scene: offscreen + depth
+  // Post-processing render passes (bright/blur share postRP_; composite also
+  // hosts the HUD draw).
+  VkRenderPass postRenderPass() const { return postRP_; }
+  VkRenderPass compositeRenderPass() const { return compositeRP_; }
   VkDescriptorSetLayout sceneSetLayout() const { return sceneDSLayout_; }
   VkDescriptorSetLayout hudSetLayout() const { return hudDSLayout_; }
+  // Post sampler layouts: 1 sampler (bright/blur) / 2 samplers (composite).
+  VkDescriptorSetLayout post1SetLayout() const { return post1DSLayout_; }
+  VkDescriptorSetLayout post2SetLayout() const { return post2DSLayout_; }
   VkSampler fontSampler() const { return fontSampler_; }
+  VkSampler postSampler() const { return postSampler_; }
   VkDescriptorSet hudDescriptorSet() const { return hudSet_; }
+  // Post descriptor sets (bright reads offscreen; blurH reads bloomA, blurV
+  // reads bloomB; composite reads offscreen + bloomC).
+  VkDescriptorSet brightSet() const { return brightSet_; }
+  VkDescriptorSet blurSetA() const { return blurSetA_; }
+  VkDescriptorSet blurSetB() const { return blurSetB_; }
+  VkDescriptorSet compositeSet() const { return compositeSet_; }
+  // Offscreen scene colour + bloom images (graphics work is serialised by
+  // the FIFO present + presentQ idle in beginFrame, so single images are safe).
+  VkImageView offscreenView() const { return offscreenView_; }
+  VkImageView bloomAView() const { return bloomAView_; }
+  VkImageView bloomBView() const { return bloomBView_; }
+  VkImageView bloomCView() const { return bloomCView_; }
+  // Raw image handles — used by the Renderer for inter-pass image barriers.
+  VkImage offscreenImage() const { return offscreenImage_; }
+  VkImage bloomAImage() const { return bloomA_; }
+  VkImage bloomBImage() const { return bloomB_; }
+  VkImage bloomCImage() const { return bloomC_; }
+  VkFramebuffer sceneFramebuffer() const { return sceneFB_; }
+  VkFramebuffer bloomFramebufferA() const { return bloomFB_A_; }
+  VkFramebuffer bloomFramebufferB() const { return bloomFB_B_; }
+  VkFramebuffer bloomFramebufferC() const { return bloomFB_C_; }
+  VkFramebuffer compositeFramebuffer(uint32_t i) const { return compositeFBs_[i]; }
+  // Re-bind the post descriptor sets to the current images (init + resize).
+  void bindPostSets();
   uint32_t currentFrame() const { return currentFrame_; }
   void setClearColor(float r, float g, float b, float a) {
     clearColor_ = {{r, g, b, a}};
@@ -101,7 +133,15 @@ private:
   bool createFramebuffers(std::string* err);
   bool createDepth(uint32_t w, uint32_t h, std::string* err);
   void destroyDepth();
-  bool createRenderPass();
+  bool createRenderPass();              // scene: offscreen colour + depth
+  bool createPostRenderPasses();        // postRP_ / compositeRP_
+  bool createOffscreenBloom(std::string* err);
+  void destroyOffscreenBloom();
+  void destroySceneAndBloomFramebuffers();
+  bool createColorImage(VkFormat fmt, uint32_t w, uint32_t h, VkImageUsageFlags usage,
+                        VkImage* img, VkDeviceMemory* mem, VkImageView* view);
+  bool createSimpleRenderPass(VkFormat fmt, VkImageLayout init, VkAttachmentLoadOp load,
+                              VkImageLayout finalLayout, VkRenderPass* out);
   bool createDescriptorResources();
   bool createUniformBuffers();
   bool createSync();
@@ -110,6 +150,7 @@ private:
   bool allocMemory(VkDeviceSize size, uint32_t typeFilter, VkMemoryPropertyFlags props,
                    VkDeviceMemory* out);
   bool createFontSampler();
+  bool createPostSampler();
   bool createFontAtlas();
 
   SDL_Window* window_ = nullptr;
@@ -129,19 +170,43 @@ private:
   VkFormat format_ = VK_FORMAT_UNDEFINED;
   VkExtent2D extent_ = {0, 0};
   std::vector<VkImageView> swapchainViews_;
-  std::vector<VkFramebuffer> framebuffers_;
+  std::vector<VkFramebuffer> compositeFBs_; // per swapchain image: composite + HUD
   VkClearColorValue clearColor_ = {{0.62f, 0.72f, 0.86f, 1.0f}}; // horizon-ish
 
   VkImage depthImage_ = VK_NULL_HANDLE;
   VkDeviceMemory depthMem_ = VK_NULL_HANDLE;
   VkImageView depthView_ = VK_NULL_HANDLE;
 
-  VkRenderPass renderPass_ = VK_NULL_HANDLE;
+  // Offscreen scene colour (bloom source) + three half-res bloom images.
+  // One blur iteration (H then V): bright->A, blurH: A->B, blurV: B->C,
+  // composite reads C. Every write targets a *fresh* UNDEFINED image, so a
+  // single post render pass (initialLayout=UNDEFINED) is layout-correct for
+  // all three — no ping-pong layout transitions to juggle.
+  VkImage offscreenImage_ = VK_NULL_HANDLE;
+  VkDeviceMemory offscreenMem_ = VK_NULL_HANDLE;
+  VkImageView offscreenView_ = VK_NULL_HANDLE;
+  VkImage bloomA_ = VK_NULL_HANDLE, bloomB_ = VK_NULL_HANDLE, bloomC_ = VK_NULL_HANDLE;
+  VkDeviceMemory bloomAMem_ = VK_NULL_HANDLE, bloomBMem_ = VK_NULL_HANDLE,
+                  bloomCMem_ = VK_NULL_HANDLE;
+  VkImageView bloomAView_ = VK_NULL_HANDLE, bloomBView_ = VK_NULL_HANDLE,
+                  bloomCView_ = VK_NULL_HANDLE;
+
+  // Framebuffers: scene (offscreen+depth), bloom A/B/C, composite (per image).
+  VkFramebuffer sceneFB_ = VK_NULL_HANDLE;
+  VkFramebuffer bloomFB_A_ = VK_NULL_HANDLE, bloomFB_B_ = VK_NULL_HANDLE,
+                  bloomFB_C_ = VK_NULL_HANDLE;
+
+  VkRenderPass renderPass_ = VK_NULL_HANDLE; // scene
+  VkRenderPass postRP_ = VK_NULL_HANDLE, compositeRP_ = VK_NULL_HANDLE;
 
   VkDescriptorSetLayout sceneDSLayout_ = VK_NULL_HANDLE, hudDSLayout_ = VK_NULL_HANDLE;
+  VkDescriptorSetLayout post1DSLayout_ = VK_NULL_HANDLE, post2DSLayout_ = VK_NULL_HANDLE;
+  VkSampler postSampler_ = VK_NULL_HANDLE;
   VkDescriptorPool descriptorPool_ = VK_NULL_HANDLE;
   VkDescriptorSet sceneSets_[kMaxFramesInFlight] = {};
   VkDescriptorSet hudSet_ = VK_NULL_HANDLE;
+  VkDescriptorSet brightSet_ = VK_NULL_HANDLE, blurSetA_ = VK_NULL_HANDLE,
+                  blurSetB_ = VK_NULL_HANDLE, compositeSet_ = VK_NULL_HANDLE;
 
   // UBO ring (host visible, coherent)
   VkBuffer uboBuffers_[kMaxFramesInFlight] = {};

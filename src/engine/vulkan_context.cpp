@@ -42,12 +42,16 @@ bool VulkanContext::init(SDL_Window* window, uint32_t w, uint32_t h, bool valida
   if (!createLogicalDevice(err)) return false;
   if (!createTransferResources()) { *err = "transfer command pool failed"; return false; }
   if (!createFontSampler()) { *err = "font sampler failed"; return false; }
+  if (!createPostSampler()) { *err = "post sampler failed"; return false; }
   if (!createFontAtlas()) { *err = "font atlas upload failed"; return false; }
   if (!createSwapchain(w, h, err)) return false;
   if (!createDepth(w, h, err)) return false;
-  if (!createRenderPass()) { *err = "render pass failed"; return false; }
+  if (!createOffscreenBloom(err)) return false; // scene colour + bloom targets
+  if (!createRenderPass()) { *err = "scene render pass failed"; return false; }
+  if (!createPostRenderPasses()) { *err = "post render passes failed"; return false; }
   if (!createFramebuffers(err)) return false;
   if (!createDescriptorResources()) { *err = "descriptors failed"; return false; }
+  bindPostSets(); // bind offscreen/bloom views into the post sets
   if (!createUniformBuffers()) { *err = "uniform buffers failed"; return false; }
   if (!createSync()) { *err = "sync objects failed"; return false; }
   return true;
@@ -315,30 +319,74 @@ bool VulkanContext::createSwapchain(uint32_t w, uint32_t h, std::string* err) {
 }
 
 bool VulkanContext::createFramebuffers(std::string* err) {
-  framebuffers_.resize(imageCount_);
-  VkFramebufferCreateInfo fi{};
-  fi.sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO;
-  fi.renderPass = renderPass_;
-  fi.attachmentCount = 2;
-  VkImageView attachments[2];
-  for (uint32_t i = 0; i < imageCount_; i++) {
-    attachments[0] = swapchainViews_[i];
-    attachments[1] = depthView_;
+  // Scene framebuffer: offscreen colour + depth (single — graphics work is
+  // serialised, so all frames-in-flight share it).
+  {
+    VkFramebufferCreateInfo fi{};
+    fi.sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO;
+    fi.renderPass = renderPass_;
+    fi.attachmentCount = 2;
+    VkImageView attachments[2] = {offscreenView_, depthView_};
     fi.pAttachments = attachments;
     fi.width = extent_.width;
     fi.height = extent_.height;
     fi.layers = 1;
-    if (vkCreateFramebuffer(device_, &fi, nullptr, &framebuffers_[i]) != VK_SUCCESS) {
-      *err = "framebuffer failed";
+    if (vkCreateFramebuffer(device_, &fi, nullptr, &sceneFB_) != VK_SUCCESS) {
+      *err = "scene framebuffer failed";
+      return false;
+    }
+  }
+  // Bloom framebuffers (half res): bright writes A, blur H writes B, blur V
+  // writes C; composite reads C. Each target is written once (fresh image),
+  // so the shared postRP_ (initialLayout=UNDEFINED) is layout-correct.
+  uint32_t bw = std::max(1u, extent_.width / 2), bh = std::max(1u, extent_.height / 2);
+  for (int k = 0; k < 3; k++) {
+    VkFramebufferCreateInfo fi{};
+    fi.sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO;
+    fi.renderPass = postRP_;
+    fi.attachmentCount = 1;
+    VkImageView att = (k == 0) ? bloomAView_ : (k == 1) ? bloomBView_ : bloomCView_;
+    fi.pAttachments = &att;
+    fi.width = bw;
+    fi.height = bh;
+    fi.layers = 1;
+    VkFramebuffer* out = (k == 0) ? &bloomFB_A_ : (k == 1) ? &bloomFB_B_ : &bloomFB_C_;
+    if (vkCreateFramebuffer(device_, &fi, nullptr, out) != VK_SUCCESS) {
+      *err = "bloom framebuffer failed";
+      return false;
+    }
+  }
+  // Composite framebuffers (one per swapchain image; the HUD draws into the
+  // same pass/attachment right after the composite triangle).
+  compositeFBs_.resize(imageCount_);
+  for (uint32_t i = 0; i < imageCount_; i++) {
+    VkFramebufferCreateInfo fi{};
+    fi.sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO;
+    fi.renderPass = compositeRP_;
+    fi.attachmentCount = 1;
+    VkImageView att = swapchainViews_[i];
+    fi.pAttachments = &att;
+    fi.width = extent_.width;
+    fi.height = extent_.height;
+    fi.layers = 1;
+    if (vkCreateFramebuffer(device_, &fi, nullptr, &compositeFBs_[i]) != VK_SUCCESS) {
+      *err = "composite framebuffer failed";
       return false;
     }
   }
   return true;
 }
 
+void VulkanContext::destroySceneAndBloomFramebuffers() {
+  if (sceneFB_ != VK_NULL_HANDLE) { vkDestroyFramebuffer(device_, sceneFB_, nullptr); sceneFB_ = VK_NULL_HANDLE; }
+  if (bloomFB_A_ != VK_NULL_HANDLE) { vkDestroyFramebuffer(device_, bloomFB_A_, nullptr); bloomFB_A_ = VK_NULL_HANDLE; }
+  if (bloomFB_B_ != VK_NULL_HANDLE) { vkDestroyFramebuffer(device_, bloomFB_B_, nullptr); bloomFB_B_ = VK_NULL_HANDLE; }
+  if (bloomFB_C_ != VK_NULL_HANDLE) { vkDestroyFramebuffer(device_, bloomFB_C_, nullptr); bloomFB_C_ = VK_NULL_HANDLE; }
+}
+
 void VulkanContext::destroySwapchain() {
-  for (auto f : framebuffers_) vkDestroyFramebuffer(device_, f, nullptr);
-  framebuffers_.clear();
+  for (auto f : compositeFBs_) vkDestroyFramebuffer(device_, f, nullptr);
+  compositeFBs_.clear();
   for (auto v : swapchainViews_) vkDestroyImageView(device_, v, nullptr);
   swapchainViews_.clear();
   if (swapchain_ != VK_NULL_HANDLE) {
@@ -390,7 +438,165 @@ void VulkanContext::destroyDepth() {
   depthMem_ = VK_NULL_HANDLE;
 }
 
+// --- generic colour image (offscreen / bloom targets) ---
+bool VulkanContext::createColorImage(VkFormat fmt, uint32_t w, uint32_t h,
+                                     VkImageUsageFlags usage, VkImage* img,
+                                     VkDeviceMemory* mem, VkImageView* view) {
+  VkImageCreateInfo ic{};
+  ic.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
+  ic.imageType = VK_IMAGE_TYPE_2D;
+  ic.format = fmt;
+  ic.extent = {w, h, 1};
+  ic.mipLevels = 1;
+  ic.arrayLayers = 1;
+  ic.samples = VK_SAMPLE_COUNT_1_BIT;
+  ic.tiling = VK_IMAGE_TILING_OPTIMAL;
+  ic.usage = usage;
+  ic.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+  if (vkCreateImage(device_, &ic, nullptr, img) != VK_SUCCESS) return false;
+  VkMemoryRequirements req{};
+  vkGetImageMemoryRequirements(device_, *img, &req);
+  if (!allocMemory(req.size, req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, mem)) {
+    vkDestroyImage(device_, *img, nullptr);
+    *img = VK_NULL_HANDLE;
+    return false;
+  }
+  vkBindImageMemory(device_, *img, *mem, 0);
+  VkImageViewCreateInfo iv{};
+  iv.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
+  iv.image = *img;
+  iv.viewType = VK_IMAGE_VIEW_TYPE_2D;
+  iv.format = fmt;
+  iv.components = {VK_COMPONENT_SWIZZLE_IDENTITY, VK_COMPONENT_SWIZZLE_IDENTITY,
+                   VK_COMPONENT_SWIZZLE_IDENTITY, VK_COMPONENT_SWIZZLE_IDENTITY};
+  iv.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+  if (vkCreateImageView(device_, &iv, nullptr, view) != VK_SUCCESS) return false;
+  return true;
+}
+
+// --- offscreen scene colour + half-res bloom ping-pong ---
+bool VulkanContext::createOffscreenBloom(std::string* err) {
+  const VkImageUsageFlags cu = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT |
+                               VK_IMAGE_USAGE_SAMPLED_BIT;
+  if (!createColorImage(format_, extent_.width, extent_.height, cu,
+                        &offscreenImage_, &offscreenMem_, &offscreenView_)) {
+    *err = "offscreen image failed";
+    return false;
+  }
+  uint32_t bw = std::max(1u, extent_.width / 2), bh = std::max(1u, extent_.height / 2);
+  if (!createColorImage(format_, bw, bh, cu, &bloomA_, &bloomAMem_, &bloomAView_)) {
+    *err = "bloom A image failed";
+    return false;
+  }
+  if (!createColorImage(format_, bw, bh, cu, &bloomB_, &bloomBMem_, &bloomBView_)) {
+    *err = "bloom B image failed";
+    return false;
+  }
+  if (!createColorImage(format_, bw, bh, cu, &bloomC_, &bloomCMem_, &bloomCView_)) {
+    *err = "bloom C image failed";
+    return false;
+  }
+  return true;
+}
+
+void VulkanContext::destroyOffscreenBloom() {
+  destroySceneAndBloomFramebuffers();
+  if (offscreenView_ != VK_NULL_HANDLE) vkDestroyImageView(device_, offscreenView_, nullptr);
+  offscreenView_ = VK_NULL_HANDLE;
+  if (offscreenImage_ != VK_NULL_HANDLE) vkDestroyImage(device_, offscreenImage_, nullptr);
+  offscreenImage_ = VK_NULL_HANDLE;
+  if (offscreenMem_ != VK_NULL_HANDLE) vkFreeMemory(device_, offscreenMem_, nullptr);
+  offscreenMem_ = VK_NULL_HANDLE;
+  if (bloomAView_ != VK_NULL_HANDLE) vkDestroyImageView(device_, bloomAView_, nullptr);
+  bloomAView_ = VK_NULL_HANDLE;
+  if (bloomA_ != VK_NULL_HANDLE) vkDestroyImage(device_, bloomA_, nullptr);
+  bloomA_ = VK_NULL_HANDLE;
+  if (bloomAMem_ != VK_NULL_HANDLE) vkFreeMemory(device_, bloomAMem_, nullptr);
+  bloomAMem_ = VK_NULL_HANDLE;
+  if (bloomBView_ != VK_NULL_HANDLE) vkDestroyImageView(device_, bloomBView_, nullptr);
+  bloomBView_ = VK_NULL_HANDLE;
+  if (bloomB_ != VK_NULL_HANDLE) vkDestroyImage(device_, bloomB_, nullptr);
+  bloomB_ = VK_NULL_HANDLE;
+  if (bloomBMem_ != VK_NULL_HANDLE) vkFreeMemory(device_, bloomBMem_, nullptr);
+  bloomBMem_ = VK_NULL_HANDLE;
+  if (bloomCView_ != VK_NULL_HANDLE) vkDestroyImageView(device_, bloomCView_, nullptr);
+  bloomCView_ = VK_NULL_HANDLE;
+  if (bloomC_ != VK_NULL_HANDLE) vkDestroyImage(device_, bloomC_, nullptr);
+  bloomC_ = VK_NULL_HANDLE;
+  if (bloomCMem_ != VK_NULL_HANDLE) vkFreeMemory(device_, bloomCMem_, nullptr);
+  bloomCMem_ = VK_NULL_HANDLE;
+}
+
+// --- single-colour-attachment render pass (bright / blur / composite) ---
+bool VulkanContext::createSimpleRenderPass(VkFormat fmt, VkImageLayout init,
+                                           VkAttachmentLoadOp load,
+                                           VkImageLayout finalLayout,
+                                           VkRenderPass* out) {
+  VkAttachmentDescription att{};
+  att.format = fmt;
+  att.samples = VK_SAMPLE_COUNT_1_BIT;
+  att.loadOp = load;
+  att.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+  att.stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+  att.stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+  att.initialLayout = init;
+  att.finalLayout = finalLayout;
+  VkAttachmentReference ref{};
+  ref.attachment = 0;
+  ref.layout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+  VkSubpassDescription sub{};
+  sub.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
+  sub.colorAttachmentCount = 1;
+  sub.pColorAttachments = &ref;
+  VkRenderPassCreateInfo ci{};
+  ci.sType = VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO;
+  ci.attachmentCount = 1;
+  ci.pAttachments = &att;
+  ci.subpassCount = 1;
+  ci.pSubpasses = &sub;
+  return vkCreateRenderPass(device_, &ci, nullptr, out) == VK_SUCCESS;
+}
+
+bool VulkanContext::createPostRenderPasses() {
+  // bright/blur share one RP (framebuffer picks bloomA vs bloomB); colour
+  // ends SHADER_READ_ONLY so the next pass (or composite) can sample it.
+  if (!createSimpleRenderPass(format_, VK_IMAGE_LAYOUT_UNDEFINED,
+                              VK_ATTACHMENT_LOAD_OP_DONT_CARE,
+                              VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, &postRP_))
+    return false;
+  // composite writes the swapchain AND hosts the HUD draw in the same pass
+  // (pipeline switch after the fullscreen triangle). The attachment stays
+  // COLOR_ATTACHMENT_OPTIMAL for the whole pass; ending it transitions to
+  // PRESENT_SRC for presentation. initialLayout=UNDEFINED + loadOp=DONT_CARE:
+  // the fullscreen triangle overwrites every pixel (same pattern the old
+  // scene pass used on the swapchain).
+  if (!createSimpleRenderPass(format_, VK_IMAGE_LAYOUT_UNDEFINED,
+                              VK_ATTACHMENT_LOAD_OP_DONT_CARE,
+                              VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, &compositeRP_))
+    return false;
+  return true;
+}
+
+bool VulkanContext::createPostSampler() {
+  VkSamplerCreateInfo ci{};
+  ci.sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO;
+  ci.magFilter = VK_FILTER_LINEAR;
+  ci.minFilter = VK_FILTER_LINEAR;
+  ci.addressModeU = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+  ci.addressModeV = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+  ci.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+  ci.anisotropyEnable = VK_FALSE;
+  ci.maxLod = 1.0f;
+  ci.minLod = 0.0f;
+  ci.borderColor = VK_BORDER_COLOR_INT_OPAQUE_BLACK;
+  ci.unnormalizedCoordinates = VK_FALSE;
+  return vkCreateSampler(device_, &ci, nullptr, &postSampler_) == VK_SUCCESS;
+}
+
 bool VulkanContext::createRenderPass() {
+  // Scene pass: renders into the OFFSCREEN colour image (not the swapchain)
+  // so the bloom chain can sample it. finalLayout = SHADER_READ_ONLY so the
+  // bright pass can read it.
   VkAttachmentDescription attachments[2] = {};
   attachments[0].format = format_;
   attachments[0].samples = VK_SAMPLE_COUNT_1_BIT;
@@ -399,7 +605,7 @@ bool VulkanContext::createRenderPass() {
   attachments[0].stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
   attachments[0].stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
   attachments[0].initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-  attachments[0].finalLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
+  attachments[0].finalLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
 
   attachments[1].format = VK_FORMAT_D32_SFLOAT;
   attachments[1].samples = VK_SAMPLE_COUNT_1_BIT;
@@ -459,16 +665,47 @@ bool VulkanContext::createDescriptorResources() {
     li.pBindings = &samplerBinding;
     if (vkCreateDescriptorSetLayout(device_, &li, nullptr, &hudDSLayout_) != VK_SUCCESS) return false;
   }
+  // post layout: 1 sampler (bright reads scene; blur reads one bloom image)
+  {
+    VkDescriptorSetLayoutBinding sb{};
+    sb.binding = 0;
+    sb.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+    sb.descriptorCount = 1;
+    sb.stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
+    VkDescriptorSetLayoutCreateInfo li{};
+    li.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
+    li.bindingCount = 1;
+    li.pBindings = &sb;
+    if (vkCreateDescriptorSetLayout(device_, &li, nullptr, &post1DSLayout_) != VK_SUCCESS) return false;
+  }
+  // post layout: 2 samplers (composite: sceneTex + bloomTex)
+  {
+    VkDescriptorSetLayoutBinding sb[2] = {};
+    sb[0].binding = 0;
+    sb[0].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+    sb[0].descriptorCount = 1;
+    sb[0].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
+    sb[1].binding = 1;
+    sb[1].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+    sb[1].descriptorCount = 1;
+    sb[1].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
+    VkDescriptorSetLayoutCreateInfo li{};
+    li.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
+    li.bindingCount = 2;
+    li.pBindings = sb;
+    if (vkCreateDescriptorSetLayout(device_, &li, nullptr, &post2DSLayout_) != VK_SUCCESS) return false;
+  }
 
-  // pool
+  // pool — scene UBOs (2) + font (1) + bright/blurA/blurB (1 each) +
+  // composite (2) = 6 combined samplers; 8 sets (2 scene + hud + 4 post).
   VkDescriptorPoolSize sizes[2] = {};
   sizes[0].type = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
   sizes[0].descriptorCount = kMaxFramesInFlight;
   sizes[1].type = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-  sizes[1].descriptorCount = 1;
+  sizes[1].descriptorCount = 8;
   VkDescriptorPoolCreateInfo pi{};
   pi.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
-  pi.maxSets = kMaxFramesInFlight + 1;
+  pi.maxSets = 8;
   pi.poolSizeCount = 2;
   pi.pPoolSizes = sizes;
   if (vkCreateDescriptorPool(device_, &pi, nullptr, &descriptorPool_) != VK_SUCCESS) return false;
@@ -507,7 +744,83 @@ bool VulkanContext::createDescriptorResources() {
     write.pImageInfo = &imgInfo;
     vkUpdateDescriptorSets(device_, 1, &write, 0, nullptr);
   }
+
+  // post sets (allocated here; image bindings written by bindPostSets())
+  {
+    VkDescriptorSetAllocateInfo ai{};
+    ai.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
+    ai.descriptorPool = descriptorPool_;
+    ai.descriptorSetCount = 1;
+    VkDescriptorSetLayout l1 = post1DSLayout_;
+    ai.pSetLayouts = &l1;
+    if (vkAllocateDescriptorSets(device_, &ai, &brightSet_) != VK_SUCCESS) return false;
+    ai.pSetLayouts = &l1;
+    if (vkAllocateDescriptorSets(device_, &ai, &blurSetA_) != VK_SUCCESS) return false;
+    ai.pSetLayouts = &l1;
+    if (vkAllocateDescriptorSets(device_, &ai, &blurSetB_) != VK_SUCCESS) return false;
+    VkDescriptorSetLayout l2 = post2DSLayout_;
+    ai.pSetLayouts = &l2;
+    if (vkAllocateDescriptorSets(device_, &ai, &compositeSet_) != VK_SUCCESS) return false;
+  }
   return true;
+}
+
+// Bind offscreen/bloom views into the post descriptor sets. Called at init
+// and again after a resize recreates the images.
+void VulkanContext::bindPostSets() {
+  VkDescriptorImageInfo offInfo{};
+  offInfo.sampler = postSampler_;
+  offInfo.imageView = offscreenView_;
+  offInfo.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+  VkDescriptorImageInfo aInfo{};
+  aInfo.sampler = postSampler_;
+  aInfo.imageView = bloomAView_;
+  aInfo.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+  VkDescriptorImageInfo bInfo{};
+  bInfo.sampler = postSampler_;
+  bInfo.imageView = bloomBView_;
+  bInfo.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+  VkDescriptorImageInfo cInfo{};
+  cInfo.sampler = postSampler_;
+  cInfo.imageView = bloomCView_;
+  cInfo.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+
+  VkWriteDescriptorSet writes[5] = {};
+  // bright: binding0 = sceneTex (offscreen)
+  writes[0].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+  writes[0].dstSet = brightSet_;
+  writes[0].dstBinding = 0;
+  writes[0].descriptorCount = 1;
+  writes[0].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+  writes[0].pImageInfo = &offInfo;
+  // blurA: binding0 = bloomA (blur H reads it)
+  writes[1].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+  writes[1].dstSet = blurSetA_;
+  writes[1].dstBinding = 0;
+  writes[1].descriptorCount = 1;
+  writes[1].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+  writes[1].pImageInfo = &aInfo;
+  // blurB: binding0 = bloomB (blur V reads it)
+  writes[2].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+  writes[2].dstSet = blurSetB_;
+  writes[2].dstBinding = 0;
+  writes[2].descriptorCount = 1;
+  writes[2].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+  writes[2].pImageInfo = &bInfo;
+  // composite: binding0 = sceneTex (offscreen), binding1 = bloomTex (bloomC)
+  writes[3].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+  writes[3].dstSet = compositeSet_;
+  writes[3].dstBinding = 0;
+  writes[3].descriptorCount = 1;
+  writes[3].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+  writes[3].pImageInfo = &offInfo;
+  writes[4].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+  writes[4].dstSet = compositeSet_;
+  writes[4].dstBinding = 1;
+  writes[4].descriptorCount = 1;
+  writes[4].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+  writes[4].pImageInfo = &cInfo;
+  vkUpdateDescriptorSets(device_, 5, writes, 0, nullptr);
 }
 
 bool VulkanContext::createUniformBuffers() {
@@ -618,7 +931,10 @@ bool VulkanContext::uploadImage(const void* data, uint32_t w, uint32_t h, VkForm
   VkMemoryRequirements req{};
   vkGetBufferMemoryRequirements(device_, staging, &req);
   VkDeviceMemory stagingMem = VK_NULL_HANDLE;
-  if (!allocMemory(size, req.memoryTypeBits,
+  // req.size (not the raw size): the driver rounds buffer requirements up to
+  // its alignment, and binding an under-sized allocation trips
+  // VUID-vkBindBufferMemory-None-10741.
+  if (!allocMemory(req.size, req.memoryTypeBits,
                    VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
                    &stagingMem)) {
     vkDestroyBuffer(device_, staging, nullptr);
@@ -748,7 +1064,10 @@ bool VulkanContext::createVertexBuffer(const void* data, size_t size, VkBuffer* 
   VkMemoryRequirements req{};
   vkGetBufferMemoryRequirements(device_, staging, &req);
   VkDeviceMemory stagingMem = VK_NULL_HANDLE;
-  if (!allocMemory(size, req.memoryTypeBits,
+  // req.size (not the raw size): the driver rounds buffer requirements up to
+  // its alignment, and binding an under-sized allocation trips
+  // VUID-vkBindBufferMemory-None-10741.
+  if (!allocMemory(req.size, req.memoryTypeBits,
                    VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
                    &stagingMem)) {
     vkDestroyBuffer(device_, staging, nullptr);
@@ -850,11 +1169,16 @@ bool VulkanContext::beginFrame(uint32_t* imageIndexOut) {
   if (ar == VK_ERROR_OUT_OF_DATE_KHR || ar == VK_SUBOPTIMAL_KHR) {
     waitIdle();
     std::string err;
+    // Mirror resize(): the swapchain went out of date (surface changed), so
+    // everything that references it — or the offscreen/bloom targets sized
+    // from it — must be torn down and rebuilt together.
     destroySwapchain();
+    destroyOffscreenBloom(); // scene FB + bloom FBs + offscreen/bloom images
     destroyDepth();
     if (!createSwapchain(winW_, winH_, &err) || !createDepth(winW_, winH_, &err) ||
-        !createFramebuffers(&err))
+        !createOffscreenBloom(&err) || !createFramebuffers(&err))
       return false;
+    bindPostSets(); // re-bind post descriptors to the (new) images
     ar = vkAcquireNextImageKHR(device_, swapchain_, UINT64_MAX,
                                imageAvailableSem_[f], VK_NULL_HANDLE, imageIndexOut);
     if (ar != VK_SUCCESS && ar != VK_SUBOPTIMAL_KHR) return false;
@@ -868,19 +1192,19 @@ bool VulkanContext::beginFrame(uint32_t* imageIndexOut) {
   bi.flags = 0;
   if (vkBeginCommandBuffer(cmdBuffs_[f], &bi) != VK_SUCCESS) return false;
 
+  // Scene pass renders into the offscreen colour image + depth (single
+  // framebuffer — graphics work is serialised by the FIFO present + the
+  // presentQ idle above, so frames-in-flight never overlap on these).
   VkClearValue clears[2] = {};
   clears[0].color = clearColor_;
   clears[1].depthStencil = {1.0f, 0};
   VkRenderPassBeginInfo rp{};
   rp.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
   rp.renderPass = renderPass_;
-  rp.framebuffer = VK_NULL_HANDLE; // set by caller? no — we need framebuffers!
+  rp.framebuffer = sceneFB_;
   rp.renderArea = {{0, 0}, extent_};
   rp.clearValueCount = 2;
   rp.pClearValues = clears;
-  // framebuffers: created per swapchain image
-  if (framebuffers_.size() != imageCount_) return false;
-  rp.framebuffer = framebuffers_[*imageIndexOut];
 
   vkCmdBeginRenderPass(cmdBuffs_[f], &rp, VK_SUBPASS_CONTENTS_INLINE);
 
@@ -895,10 +1219,10 @@ bool VulkanContext::beginFrame(uint32_t* imageIndexOut) {
 }
 
 void VulkanContext::endFrame(uint32_t frame) {
-  // End the render pass begun in beginFrame. This also applies the color
-  // attachment's finalLayout (PRESENT_SRC_KHR), which vkQueuePresentKHR
-  // requires, and makes vkEndCommandBuffer legal.
-  vkCmdEndRenderPass(cmdBuffs_[frame]);
+  // All render passes (scene, bright, blur, composite+HUD) have already been
+  // begun AND ended by the Renderer's draw calls, so the command buffer is
+  // complete — just finish it and submit. (The composite pass's finalLayout
+  // transition to PRESENT_SRC happened at its vkCmdEndRenderPass.)
   vkEndCommandBuffer(cmdBuffs_[frame]);
 
   VkPipelineStageFlags waitStage = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
@@ -935,11 +1259,14 @@ bool VulkanContext::resize(uint32_t w, uint32_t h, std::string* err) {
   winW_ = w;
   winH_ = h;
   waitIdle();
-  destroySwapchain();
+  destroySwapchain();       // composite FBs + views + swapchain
+  destroyOffscreenBloom();  // scene FB + bloom FBs + offscreen/bloom images
   destroyDepth();
   if (!createSwapchain(w, h, err)) return false;
   if (!createDepth(w, h, err)) return false;
+  if (!createOffscreenBloom(err)) return false;
   if (!createFramebuffers(err)) return false;
+  bindPostSets(); // re-bind post descriptors to the (new) images
   return true;
 }
 
@@ -950,14 +1277,21 @@ void VulkanContext::shutdown() {
     vkDestroySemaphore(device_, imageAvailableSem_[i], nullptr);
     vkDestroySemaphore(device_, renderFinishedSem_[i], nullptr);
   }
-  // destroySwapchain() also destroys the framebuffers (which reference the
-  // swapchain images) and the swapchain views.
+  // destroySwapchain() destroys the composite framebuffers + swapchain views;
+  // destroyOffscreenBloom() the scene/bloom framebuffers + offscreen/bloom
+  // images; then depth. Render passes / layouts / samplers follow.
   destroySwapchain();
+  destroyOffscreenBloom();
   destroyDepth();
   if (renderPass_ != VK_NULL_HANDLE) vkDestroyRenderPass(device_, renderPass_, nullptr);
+  if (postRP_ != VK_NULL_HANDLE) vkDestroyRenderPass(device_, postRP_, nullptr);
+  if (compositeRP_ != VK_NULL_HANDLE) vkDestroyRenderPass(device_, compositeRP_, nullptr);
   if (descriptorPool_ != VK_NULL_HANDLE) vkDestroyDescriptorPool(device_, descriptorPool_, nullptr);
   if (sceneDSLayout_ != VK_NULL_HANDLE) vkDestroyDescriptorSetLayout(device_, sceneDSLayout_, nullptr);
   if (hudDSLayout_ != VK_NULL_HANDLE) vkDestroyDescriptorSetLayout(device_, hudDSLayout_, nullptr);
+  if (post1DSLayout_ != VK_NULL_HANDLE) vkDestroyDescriptorSetLayout(device_, post1DSLayout_, nullptr);
+  if (post2DSLayout_ != VK_NULL_HANDLE) vkDestroyDescriptorSetLayout(device_, post2DSLayout_, nullptr);
+  if (postSampler_ != VK_NULL_HANDLE) vkDestroySampler(device_, postSampler_, nullptr);
   if (fontView_ != VK_NULL_HANDLE) vkDestroyImageView(device_, fontView_, nullptr);
   if (fontImage_ != VK_NULL_HANDLE) vkDestroyImage(device_, fontImage_, nullptr);
   if (fontMem_ != VK_NULL_HANDLE) vkFreeMemory(device_, fontMem_, nullptr);

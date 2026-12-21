@@ -21,12 +21,17 @@ public:
 
   // Frame flow:
   //   uint32_t f = currentFrame();
-  //   beginFrame(ubo, &imageIndex) -> draws -> endFrame(f, imageIndex)
+  //   beginFrame(ubo, &imageIndex) -> drawSky/drawMesh (scene pass)
+  //   -> runPost(hudVerts)  [bright/blur/composite + HUD, ends all passes]
+  //   -> endFrame(f, imageIndex)  [submit + present]
   uint32_t currentFrame() const { return frame_; }
   bool beginFrame(const SceneUBO& ubo, uint32_t* imageIndexOut);
   void drawSky();
   void drawMesh(const Mesh& mesh, const Mat4& model, const Vec4& tint);
-  void drawHud(const std::vector<HudVertex>& verts);
+  // Bloom chain + composite + HUD. Call AFTER the scene meshes and BEFORE
+  // endFrame. Ends the scene render pass, runs bright/blur/composite, draws
+  // the HUD in the composite pass, and ends it (-> PRESENT_SRC).
+  void runPost(const std::vector<HudVertex>& hudVerts);
   void endFrame(uint32_t frame, uint32_t imageIndex);
   void waitIdle();
 
@@ -52,9 +57,15 @@ private:
 
   VkPipelineLayout sceneLayout_ = VK_NULL_HANDLE; // UBO + push(model,tint)
   VkPipelineLayout hudLayout_ = VK_NULL_HANDLE;   // font sampler
+  VkPipelineLayout post1Layout_ = VK_NULL_HANDLE; // 1 sampler + push(params)
+  VkPipelineLayout post2Layout_ = VK_NULL_HANDLE; // 2 samplers + push(params,res)
   VkPipeline scenePipe_ = VK_NULL_HANDLE;
   VkPipeline skyPipe_ = VK_NULL_HANDLE;
-  VkPipeline hudPipe_ = VK_NULL_HANDLE;
+  VkPipeline hudPipe_ = VK_NULL_HANDLE;     // drawn inside the composite pass
+  VkPipeline brightPipe_ = VK_NULL_HANDLE;
+  VkPipeline blurPipe_ = VK_NULL_HANDLE;
+  VkPipeline compositePipe_ = VK_NULL_HANDLE;
+  uint32_t imageIndex_ = 0; // acquired swapchain image (for the composite FB)
 
   // HUD dynamic vertex ring (host visible + coherent)
   static constexpr uint32_t kHudCapacity = 4096 * 6; // vertices

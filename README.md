@@ -11,15 +11,20 @@ for rendering and **SDL3** for windowing/input. Built to run on Linux
 - Full 3D rendered track (procedurally generated circuit with curbs,
   boost pads, item boxes and a start/finish banner)
 - **Real 3D models** (CC0): the four karts use the "Racing Kart" model
-  (per-kart paint colour via material mapping); scenery uses Kenney's
-  3D Nature Pack (trees, rocks, grass tufts, plants) — embedded at build
-  time, sources + licenses in `assets/README.md`
-- **Gently rolling terrain**: the ground is a smooth noise grid that
-  stays flat in the track corridor and rolls gently outside it; scenery
-  is planted on the terrain height
-- Stylized graphics effects: distance fog, screen-space vignette and a
-  fresnel rim on kart paint/chrome (per-vertex material coefficient —
-  no shadows, no raytracing)
+  (paint colour from the material mapping, dark tires + steel hub caps
+  found by baked wheel-zone position); scenery uses Kenney's 3D Nature
+  Pack (trees, rocks, grass tufts, plants) — embedded at build time,
+  sources + licenses in `assets/README.md`
+- **Rolling terrain**: the ground is a smooth sine-wave grid with clearly
+  visible hills around the track; it stays flat in the racing corridor
+  and scenery (bigger trees, rocks, lush trackside grass) is planted on
+  the terrain height
+- **Stylized "toon-lite" graphics** (no shadows, no raytracing):
+  cel-shaded lighting with soft-edged bands, comic-book halftone dots in
+  shadows, fresnel rim light on paint/chrome, distance fog — finished by
+  a post-process chain: bright-pass **bloom**, separable blur and a
+  composite that adds saturation + a screen-space vignette
+- Softer, less-saturated palette (karts, grass, asphalt, curbs, sky)
 - Arcade kart physics: acceleration, braking, reverse, speed-sensitive
   steering, drift-charging mini-turbo, off-road slowdown, respawn
 - 3 AI opponents that follow the racing line with skill-based rubber banding

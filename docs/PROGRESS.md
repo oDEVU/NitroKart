@@ -225,3 +225,74 @@ corners verified by pixel stats: top band (111,152,217), grass corner
 Evidence: `nix build` green; `--selftest` PASS (world mesh 56,190 verts,
 kart meshes 17,514 verts each, 4/4 karts in 99.2 s); `--validate --auto`
 clean (~74.6 fps, no layer errors).
+## 2026-12-21 — graphics v2: bloom, cel+halftone, terrain, tires, palette
+
+User playtest of the content pass: "feels like v1.1 not v2" — tires the
+same colour as the body, no visible vignette/fresnel, flat boring colours,
+foliage near nonexistent, no elevation change, trees the size of karts,
+no bloom. This pass answers each point.
+
+**Post-process bloom chain** (the big one). New shaders: `post.vert`
+(fullscreen triangle, shared), `bright.frag` (soft-knee bright pass,
+threshold 0.65 / knee 0.35), `blur.frag` (separable, 2-texel steps at
+half res), `composite.frag` (scene + bloom×0.55, saturation 1.12,
+vignette `1 − 0.30·(r²/2)²`). Pipeline: scene renders to an offscreen
+colour image → bright → blurH → blurV → composite into the swapchain,
+with the HUD drawn **inside the composite pass** (pipeline switch after
+the fullscreen triangle) so text never blooms. Three half-res bloom
+images (A/B/C), one write each, so a single `postRP_`
+(initialLayout=UNDEFINED, finalLayout=SHADER_READ) is layout-correct
+with no ping-pong juggling. Inter-pass `vkCmdPipelineBarrier`s
+(COLOR_ATTACHMENT_WRITE→SHADER_READ): the render-pass-end implicit
+dependency has `dstAccessMask = 0` (verified in the local Vulkan spec
+copy), so it does not make writes visible to descriptor sampling.
+Post samplers at set 0 (LINEAR), screen resolution via push constants.
+`resize` + the swapchain out-of-date fallback rebuild the offscreen/bloom
+targets and re-bind descriptors.
+
+**Cel shading + halftone** (`scene.frag`): directional light quantized
+into three soft-edged bands (~0.34/0.67/1.0); shadowed pixels get a
+screen-space 8-px dot grid (comic-book ink). Fresnel boosted
+(`vec3(0.50,0.62,0.90)·rim·mat·0.85`) so lit rims cross the bloom
+threshold and glow. Vignette moved out of scene/sky into the composite
+(it now covers scene + sky together).
+
+**Terrain v2**: amplitudes 0.90/0.50/0.25 → 1.90/1.10/0.55 m, shorter
+wavelengths, fade corridor tightened (flat ≤ 9 m from the centerline,
+full hills by 32 m, ~3.5 m max); margin 260 → 300 m. Verified safe:
+`groundHeight` drives only terrain tessellation + scenery placement —
+kart physics runs on the flat plane (respawn sets `pos.y = 0`).
+
+**Scenery v2**: trees 42 → 130 at 2.0–3.4× runtime scale (new `scale`
+param on `addModelAt`; all models bake base/root at y=0 so scaling keeps
+them planted) — clearly bigger than the karts; rocks 26 → 90 (0.9–1.7×);
+trackside grass/plants 48 → 120 (band widened to halfWidth+45); plus 90
+extra props scattered over the hills (margin 150 m). Density goes from
+~1 prop per 100 m² to a lush world.
+
+**Tire fix** (spatial, not material): the tires share the body-paint
+material (Grey_-_40), so the old material-only mapping painted them in
+the kart colour. Baked-coord analysis: body paint |z| ≤ 0.37, tires
+|z| ≥ 0.47, Grey_-_80 hubs entirely ≥ 0.46 — clean gap, threshold
+|z| > 0.42 (rotationY(kPi) preserves |z|, so the test runs pre-flip).
+Now: tires dark matte rubber (mat 0.20), hubs bright steel (mat 0.85,
+catches the rim), body = kart colour, chassis steel, wing darker shade.
+The 180° nose flip is preserved.
+
+**Softer palette**: kart colours desaturated (crimson/blue/green/amber),
+grass 0.15/0.40/0.18 → 0.26/0.50/0.27, asphalt + curbs lifted, fog
+0.62/0.72/0.86 → 0.68/0.74/0.84, sky zenith 0.24/0.48/0.92 →
+0.30/0.52/0.86. The composite's saturation lift keeps them readable.
+
+**Bonus fix**: staging buffers in `uploadImage`/`createVertexBuffer`
+were allocated with the raw size instead of `req.size` — RADV rounds
+buffer requirements up to 64 B, so the 770,616-byte kart mesh (17,514
+verts × 44 B) tripped `VUID-vkBindBufferMemory-None-10741`. Latent
+since the content pass introduced the real kart model. Both sites now
+allocate `req.size`.
+
+Evidence: `nix build` green; `--selftest` PASS (kart meshes 17,514
+verts, 4/4 karts, A1–A4 finish); `--validate --auto --seconds 8` zero
+validation errors, ~75 fps with the bloom chain running (bloom is only
+exercised here — `--selftest` is headless). Screenshots deferred per
+user ("only for repo sake" — take them when asked).

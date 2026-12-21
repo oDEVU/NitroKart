@@ -109,4 +109,53 @@ Design decisions and rationale (append-only).
     OBJ ships nose-toward −X (the dark material I first read as a rear
     wing is actually front trim). Playtest ("driving backwards XD")
     settled it: `buildKartMesh` bakes a 180° yaw. Lesson: verify mesh
-    orientation empirically, not by inference from material names.
+    orientation empirically, not by inference from material names.14. **Bloom with explicit inter-pass barriers; one shared post render
+    pass.** The bright pass samples the scene image through a descriptor
+    (not as an attachment), and the render-pass-end implicit dependency
+    has `dstAccessMask = 0` (checked in the local Vulkan spec copy,
+    renderpass.adoc ~l.3945) — so it does not by itself make the writes
+    visible to later sampling. Every post pass therefore ends with an
+    explicit `vkCmdPipelineBarrier` (COLOR_ATTACHMENT_OUTPUT →
+    FRAGMENT_SHADER, COLOR_ATTACHMENT_WRITE → SHADER_READ). Layout-wise,
+    three half-res bloom images each get exactly ONE write per frame, so
+    a single render pass (initialLayout=UNDEFINED, finalLayout=
+    SHADER_READ, loadOp=DONT_CARE) is correct for bright/blurH/blurV
+    with zero ping-pong. Glow is widened by 2-texel blur steps at half
+    res rather than extra blur iterations. Single offscreen/bloom images
+    (not per-frame) are safe because graphics work is serialised by the
+    FIFO present + `vkQueueWaitIdle(presentQ_)` in beginFrame — same
+    reliance as the existing single depth image.
+15. **HUD drawn inside the composite render pass.** After the fullscreen
+    triangle, the HUD pipeline is bound in the same pass and drawn on
+    top: HUD text lands over the post-processed scene and never blooms
+    (no separate pass, no loadOp=LOAD on the swapchain). The HUD
+    pipeline is simply recreated against `compositeRenderPass()`.
+16. **SSAO deferred; bloom chosen.** User asked for "bloom and/or
+    screen-space AO". Bloom is the higher-impact stylized effect and
+    needs no extra plumbing; true SSAO needs depth-unproject + normal
+    reconstruction wired into the post chain. Deferred and documented
+    here rather than half-built.
+17. **Terrain amplification is gameplay-safe.** `groundHeight` feeds
+    only terrain tessellation and scenery placement; kart physics runs
+    on the flat XZ plane (respawn sets `pos.y = 0`). Verified by grep
+    before raising amplitudes 0.90/0.50/0.25 → 1.90/1.10/0.55 m and
+    tightening the fade corridor (flat ≤ 9 m, full hills by 32 m).
+18. **Tree scaling is runtime, not bake-time.** `addModelAt` gained a
+    `scale` param (trees 2.0–3.4×, rocks 0.9–1.7×, grass 0.8–1.4×)
+    instead of per-model CMake flags: every model bakes base/root at
+    y=0, so uniform scaling keeps props planted, and per-instance
+    variation reads more natural than one fixed size.
+19. **Tire colour is spatial, not material.** The Racing Kart MTL gives
+    tires and body paint the SAME material (Grey_-_40), so material-
+    only mapping inevitably colours tires like the body. Baked-coord
+    analysis found a clean lateral gap (body |z| ≤ 0.37, tires ≥ 0.47,
+    Grey_-_80 hubs ≥ 0.46): `buildKartMesh` marks the wheel zone at
+    |z| > 0.42 (the 180° flip preserves |z|, so the test runs on baked
+    coords pre-flip) → dark matte rubber tires, bright steel hubs,
+    painted body. Lesson: when materials collide, separate by geometry.
+20. **Vignette lives in the composite; fresnel boosted to bloom.**
+    Screen-space effects (vignette, saturation) now apply to scene +
+    sky together in one place instead of being duplicated per shader.
+    The fresnel rim was raised (`0.50/0.62/0.90 × rim × mat × 0.85`)
+    so lit rims cross the bright-pass threshold (0.65) and glow — the
+    "visible fresnel" the playtest asked for.

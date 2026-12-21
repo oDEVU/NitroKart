@@ -245,7 +245,8 @@ void Game::renderScene() {
                 Mat4::lookAt(camPos_, camTarget_, Vec3{0, 1, 0});
   ubo.lightDir = Vec4{0.497f, 0.795f, 0.348f, 0};
   ubo.cameraPos = Vec4{camPos_.x, camPos_.y, camPos_.z, 0};
-  ubo.fog = Vec4{0.62f, 0.72f, 0.86f, 0.0016f};
+  // v2 palette: softer horizon haze (also the sky's horizon colour)
+  ubo.fog = Vec4{0.68f, 0.74f, 0.84f, 0.0016f};
   ubo.camFwd = Vec4{camFwd_.x, camFwd_.y, camFwd_.z, 0};
   ubo.camRight = Vec4{camRight_.x, camRight_.y, camRight_.z, 0};
   ubo.camUp = Vec4{camUp_.x, camUp_.y, camUp_.z, 0};
@@ -274,8 +275,10 @@ void Game::renderScene() {
     renderer_.drawMesh(kartMesh_[i], model, Vec4{1, 1, 1, 1});
   }
 
-  // HUD must be drawn inside the render pass, before endFrame.
-  renderer_.drawHud(hud_.quads);
+  // Bloom chain (bright -> blur -> composite) + HUD, then end/submit.
+  // runPost ends the scene pass, runs the post passes, draws the HUD in the
+  // composite pass, and ends it — so endFrame just submits.
+  renderer_.runPost(hud_.quads);
   renderer_.endFrame(renderer_.currentFrame(), imageIndex);
 }
 
