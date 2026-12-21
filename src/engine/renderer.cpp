@@ -17,6 +17,7 @@
 #include "bright_frag.h"
 #include "blur_frag.h"
 #include "composite_frag.h"
+#include "ssao_frag.h"
 
 namespace nk {
 
@@ -262,7 +263,8 @@ bool Renderer::createPipelines(std::string* err) {
       return false;
     }
   }
-  // post layout 2: set0 = 2 samplers, push = params + screenRes (composite).
+  // post layout 2: set0 = 3 samplers (scene + bloom + ao),
+  // push = params + screenRes (composite).
   {
     VkPushConstantRange pc{};
     pc.stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
@@ -277,6 +279,25 @@ bool Renderer::createPipelines(std::string* err) {
     li.pPushConstantRanges = &pc;
     if (vkCreatePipelineLayout(ctx_.device(), &li, nullptr, &post2Layout_) != VK_SUCCESS) {
       *err = "post2 layout failed";
+      return false;
+    }
+  }
+  // ssao layout: set0 = SceneUBO (camera basis + near/far), set1 = depth
+  // sampler; push = AO params + half-res extent.
+  {
+    VkPushConstantRange pc{};
+    pc.stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
+    pc.offset = 0;
+    pc.size = 32;
+    VkDescriptorSetLayout ds[2] = {ctx_.sceneSetLayout(), ctx_.post1SetLayout()};
+    VkPipelineLayoutCreateInfo li{};
+    li.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
+    li.setLayoutCount = 2;
+    li.pSetLayouts = ds;
+    li.pushConstantRangeCount = 1;
+    li.pPushConstantRanges = &pc;
+    if (vkCreatePipelineLayout(ctx_.device(), &li, nullptr, &ssaoLayout_) != VK_SUCCESS) {
+      *err = "ssao layout failed";
       return false;
     }
   }
@@ -297,6 +318,14 @@ bool Renderer::createPipelines(std::string* err) {
     *err = "composite pipeline failed";
     return false;
   }
+  // ssao: half-res AO visibility image; reads depth via set1, camera data
+  // via the scene UBO at set0. No cull, no depth test (it WRITES the AO
+  // target; the scene depth is sampled, not tested).
+  if (!makePipe(post_vert_spv, post_vert_spv_len, ssao_frag_spv, ssao_frag_spv_len,
+                ssaoLayout_, &emptyVI, false, false, false, ctx_.postRenderPass(), &ssaoPipe_)) {
+    *err = "ssao pipeline failed";
+    return false;
+  }
   return true;
 }
 
@@ -307,12 +336,14 @@ void Renderer::destroyPipelines() {
   if (brightPipe_ != VK_NULL_HANDLE) vkDestroyPipeline(ctx_.device(), brightPipe_, nullptr);
   if (blurPipe_ != VK_NULL_HANDLE) vkDestroyPipeline(ctx_.device(), blurPipe_, nullptr);
   if (compositePipe_ != VK_NULL_HANDLE) vkDestroyPipeline(ctx_.device(), compositePipe_, nullptr);
-  scenePipe_ = skyPipe_ = hudPipe_ = brightPipe_ = blurPipe_ = compositePipe_ = VK_NULL_HANDLE;
+  if (ssaoPipe_ != VK_NULL_HANDLE) vkDestroyPipeline(ctx_.device(), ssaoPipe_, nullptr);
+  scenePipe_ = skyPipe_ = hudPipe_ = brightPipe_ = blurPipe_ = compositePipe_ = ssaoPipe_ = VK_NULL_HANDLE;
   if (sceneLayout_ != VK_NULL_HANDLE) vkDestroyPipelineLayout(ctx_.device(), sceneLayout_, nullptr);
   if (hudLayout_ != VK_NULL_HANDLE) vkDestroyPipelineLayout(ctx_.device(), hudLayout_, nullptr);
   if (post1Layout_ != VK_NULL_HANDLE) vkDestroyPipelineLayout(ctx_.device(), post1Layout_, nullptr);
   if (post2Layout_ != VK_NULL_HANDLE) vkDestroyPipelineLayout(ctx_.device(), post2Layout_, nullptr);
-  sceneLayout_ = hudLayout_ = post1Layout_ = post2Layout_ = VK_NULL_HANDLE;
+  if (ssaoLayout_ != VK_NULL_HANDLE) vkDestroyPipelineLayout(ctx_.device(), ssaoLayout_, nullptr);
+  sceneLayout_ = hudLayout_ = post1Layout_ = post2Layout_ = ssaoLayout_ = VK_NULL_HANDLE;
 }
 
 bool Renderer::createHudBuffers() {
@@ -408,16 +439,17 @@ void Renderer::drawMesh(const Mesh& mesh, const Mat4& model, const Vec4& tint) {
 }
 
 // --------------------------------------------------------------------------
-// Post-process chain: bright -> blur H -> blur V -> composite (+ HUD).
+// Post-process chain: SSAO + (bright -> blur H -> blur V) -> composite (+ HUD).
 //
 // The scene pass (begun in beginFrame, drawn by drawSky/drawMesh) renders
-// into the offscreen colour image. This function:
-//   1. ends the scene pass (offscreen -> SHADER_READ for the bright pass),
+// into the offscreen colour image + depth. This function:
+//   1. ends the scene pass (offscreen + depth -> SHADER_READ),
+//   1b. runs SSAO at half res (depth -> ao visibility image),
 //   2. runs the bloom chain at half res (bright -> A, blurH: A -> B,
 //      blurV: B -> C),
-//   3. runs the composite (offscreen + bloomC + saturation + vignette) into
-//      the swapchain and draws the HUD in the SAME pass on top (so HUD text
-//      never blooms),
+//   3. runs the composite (offscreen·ao + bloomC + saturation + vignette)
+//      into the swapchain and draws the HUD in the SAME pass on top (so HUD
+//      text never blooms),
 //   4. ends the composite pass (swapchain -> PRESENT_SRC).
 //
 // Explicit image barriers sit between passes: the render-pass-end implicit
@@ -471,6 +503,39 @@ void Renderer::runPost(const std::vector<HudVertex>& hudVerts) {
   // --- 1. end the scene pass ---
   vkCmdEndRenderPass(cb);
   syncRead(ctx_.offscreenImage()); // scene wrote offscreen; bright reads it
+
+  // --- 1b. SSAO pass: depth -> ao (half res) ---
+  // Depth was written by the scene pass's fragment stages (early/late
+  // tests); SSAO samples it through a descriptor. Pure access/stage
+  // dependency — the layout is already SHADER_READ (scene pass finalLayout).
+  {
+    VkImageMemoryBarrier dbar{};
+    dbar.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+    dbar.srcAccessMask = VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+    dbar.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+    dbar.oldLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    dbar.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    dbar.image = ctx_.depthImage();
+    dbar.subresourceRange = {VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, 0, 1};
+    vkCmdPipelineBarrier(cb,
+                         VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT |
+                         VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT,
+                         VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0,
+                         0, nullptr, 0, nullptr, 1, &dbar);
+  }
+  beginPass(ctx_.postRenderPass(), ctx_.aoFramebuffer(), half);
+  vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, ssaoPipe_);
+  VkDescriptorSet ssaoSets[2] = {ctx_.sceneDescriptorSet(frame_), ctx_.ssaoSet()};
+  vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, ssaoLayout_, 0, 2,
+                          ssaoSets, 0, nullptr);
+  struct SsaoPush { Vec4 params; Vec4 halfRes; } sp{
+      Vec4{2.5f, 0.03f, 1.0f, 0.f}, // radius (m), bias (m), strength, unused
+      Vec4{float(half.width), float(half.height), 0.f, 0.f}};
+  vkCmdPushConstants(cb, ssaoLayout_, VK_SHADER_STAGE_FRAGMENT_BIT, 0,
+                     sizeof(sp), &sp);
+  vkCmdDraw(cb, 3, 1, 0, 0);
+  vkCmdEndRenderPass(cb);
+  syncRead(ctx_.aoImage()); // SSAO wrote ao; composite reads it
 
   // --- 2a. bright pass: offscreen -> bloomA (soft-knee threshold) ---
   beginPass(ctx_.postRenderPass(), ctx_.bloomFramebufferA(), half);

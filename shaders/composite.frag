@@ -10,6 +10,7 @@ layout(location = 0) in vec2 vUV;
 
 layout(set = 0, binding = 0) uniform sampler2D sceneTex;
 layout(set = 0, binding = 1) uniform sampler2D bloomTex;
+layout(set = 0, binding = 2) uniform sampler2D aoTex; // SSAO visibility (half res)
 
 layout(push_constant) uniform Push {
   vec4 params;    // x = bloom strength, y = saturation
@@ -21,7 +22,9 @@ layout(location = 0) out vec4 outColor;
 void main() {
   vec3 scene = texture(sceneTex, vUV).rgb;
   vec3 bloom = texture(bloomTex, vUV).rgb;
-  vec3 col = scene + bloom * pc.params.x;
+  // AO darkens crevices/contact shadows; bloom glow stays bright on top.
+  float ao = texture(aoTex, vUV).r;
+  vec3 col = scene * ao + bloom * pc.params.x;
 
   // slight saturation lift (keeps colors from washing out after additive glow)
   float luma = dot(col, vec3(0.299, 0.587, 0.114));

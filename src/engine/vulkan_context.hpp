@@ -84,11 +84,15 @@ public:
   VkImage bloomAImage() const { return bloomA_; }
   VkImage bloomBImage() const { return bloomB_; }
   VkImage bloomCImage() const { return bloomC_; }
+  VkImage depthImage() const { return depthImage_; }
+  VkImage aoImage() const { return aoImage_; }
   VkFramebuffer sceneFramebuffer() const { return sceneFB_; }
   VkFramebuffer bloomFramebufferA() const { return bloomFB_A_; }
   VkFramebuffer bloomFramebufferB() const { return bloomFB_B_; }
   VkFramebuffer bloomFramebufferC() const { return bloomFB_C_; }
+  VkFramebuffer aoFramebuffer() const { return aoFB_; }
   VkFramebuffer compositeFramebuffer(uint32_t i) const { return compositeFBs_[i]; }
+  VkDescriptorSet ssaoSet() const { return ssaoSet_; }
   // Re-bind the post descriptor sets to the current images (init + resize).
   void bindPostSets();
   uint32_t currentFrame() const { return currentFrame_; }
@@ -190,11 +194,16 @@ private:
                   bloomCMem_ = VK_NULL_HANDLE;
   VkImageView bloomAView_ = VK_NULL_HANDLE, bloomBView_ = VK_NULL_HANDLE,
                   bloomCView_ = VK_NULL_HANDLE;
+  // SSAO target: half-res AO visibility (written once per frame, sampled by
+  // the composite — same single-write pattern as the bloom images).
+  VkImage aoImage_ = VK_NULL_HANDLE;
+  VkDeviceMemory aoMem_ = VK_NULL_HANDLE;
+  VkImageView aoView_ = VK_NULL_HANDLE;
 
-  // Framebuffers: scene (offscreen+depth), bloom A/B/C, composite (per image).
+  // Framebuffers: scene (offscreen+depth), bloom A/B/C, AO, composite (per image).
   VkFramebuffer sceneFB_ = VK_NULL_HANDLE;
   VkFramebuffer bloomFB_A_ = VK_NULL_HANDLE, bloomFB_B_ = VK_NULL_HANDLE,
-                  bloomFB_C_ = VK_NULL_HANDLE;
+                  bloomFB_C_ = VK_NULL_HANDLE, aoFB_ = VK_NULL_HANDLE;
 
   VkRenderPass renderPass_ = VK_NULL_HANDLE; // scene
   VkRenderPass postRP_ = VK_NULL_HANDLE, compositeRP_ = VK_NULL_HANDLE;
@@ -202,11 +211,13 @@ private:
   VkDescriptorSetLayout sceneDSLayout_ = VK_NULL_HANDLE, hudDSLayout_ = VK_NULL_HANDLE;
   VkDescriptorSetLayout post1DSLayout_ = VK_NULL_HANDLE, post2DSLayout_ = VK_NULL_HANDLE;
   VkSampler postSampler_ = VK_NULL_HANDLE;
+  VkSampler depthSampler_ = VK_NULL_HANDLE; // NEAREST: depth reads must not interpolate
   VkDescriptorPool descriptorPool_ = VK_NULL_HANDLE;
   VkDescriptorSet sceneSets_[kMaxFramesInFlight] = {};
   VkDescriptorSet hudSet_ = VK_NULL_HANDLE;
   VkDescriptorSet brightSet_ = VK_NULL_HANDLE, blurSetA_ = VK_NULL_HANDLE,
-                  blurSetB_ = VK_NULL_HANDLE, compositeSet_ = VK_NULL_HANDLE;
+                  blurSetB_ = VK_NULL_HANDLE, compositeSet_ = VK_NULL_HANDLE,
+                  ssaoSet_ = VK_NULL_HANDLE;
 
   // UBO ring (host visible, coherent)
   VkBuffer uboBuffers_[kMaxFramesInFlight] = {};

@@ -251,7 +251,9 @@ void Game::renderScene() {
   ubo.camRight = Vec4{camRight_.x, camRight_.y, camRight_.z, 0};
   ubo.camUp = Vec4{camUp_.x, camUp_.y, camUp_.z, 0};
   ubo.timePad = Vec4{totalTime_, kTanHalfFov, kTanHalfFov * aspect, 0};
-  ubo.screen = Vec4{float(width_), float(height_), 0, 0}; // screen-space vignette
+  // x/y = resolution (composite vignette), z/w = near/far (SSAO depth
+  // linearisation — must match the projection above).
+  ubo.screen = Vec4{float(width_), float(height_), 0.5f, 900.f};
 
   uint32_t imageIndex = 0;
   if (!renderer_.beginFrame(ubo, &imageIndex)) return;

@@ -92,7 +92,7 @@ add_custom_command(
   COMMENT "Generating post_vert.h"
 )
 set(POST_HDRS ${POST_V_HDR})
-foreach(POST_F bright blur composite)
+foreach(POST_F bright blur composite ssao)
   set(F_SRC ${SHADER_DIR}/${POST_F}.frag)
   set(F_SPIV ${GEN_DIR}/${POST_F}_frag.spv)
   set(F_HDR ${GEN_DIR}/${POST_F}_frag.h)

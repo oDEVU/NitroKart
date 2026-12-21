@@ -58,13 +58,15 @@ private:
   VkPipelineLayout sceneLayout_ = VK_NULL_HANDLE; // UBO + push(model,tint)
   VkPipelineLayout hudLayout_ = VK_NULL_HANDLE;   // font sampler
   VkPipelineLayout post1Layout_ = VK_NULL_HANDLE; // 1 sampler + push(params)
-  VkPipelineLayout post2Layout_ = VK_NULL_HANDLE; // 2 samplers + push(params,res)
+  VkPipelineLayout post2Layout_ = VK_NULL_HANDLE; // 3 samplers + push(params,res)
+  VkPipelineLayout ssaoLayout_ = VK_NULL_HANDLE;  // scene UBO + depth sampler + push
   VkPipeline scenePipe_ = VK_NULL_HANDLE;
   VkPipeline skyPipe_ = VK_NULL_HANDLE;
   VkPipeline hudPipe_ = VK_NULL_HANDLE;     // drawn inside the composite pass
   VkPipeline brightPipe_ = VK_NULL_HANDLE;
   VkPipeline blurPipe_ = VK_NULL_HANDLE;
   VkPipeline compositePipe_ = VK_NULL_HANDLE;
+  VkPipeline ssaoPipe_ = VK_NULL_HANDLE;
   uint32_t imageIndex_ = 0; // acquired swapchain image (for the composite FB)
 
   // HUD dynamic vertex ring (host visible + coherent)
