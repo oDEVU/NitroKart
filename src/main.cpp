@@ -210,11 +210,15 @@ static bool runRaceSim(const nk::Track& tr, const char* name) {
 
   Kart karts[4];
   AIController ais[4];
+  // B3: the sim races the ROLE set too (aggressive/steady/erratic/steady)
+  // so bounded-mistake behavior is covered by the finishability +
+  // per-tick invariants on every layout.
+  const int roles[4] = {AGGRESSIVE, STEADY, ERRATIC, STEADY};
   for (int i = 0; i < 4; i++) {
     karts[i].id = i;
     karts[i].name = names[i];
     karts[i].reset(tr, 0.f, lats[i]);
-    ais[i].reset(skills[i], 0xA111CEu + uint64_t(i) * 7919u);
+    ais[i].reset(skills[i], 0xA111CEu + uint64_t(i) * 7919u, roles[i]);
   }
 
   constexpr float dt = 1.f / 60.f;
@@ -224,7 +228,8 @@ static bool runRaceSim(const nk::Track& tr, const char* name) {
   for (; tick < kMaxTicks; tick++) {
     float t = float(tick) * dt;
     for (int i = 0; i < 4; i++) {
-      ais[i].update(karts[i], tr, t, karts[0].progress, 3);
+      // Full field passed (B3 avoidance is exercised in the sim too).
+      ais[i].update(karts[i], tr, t, karts[0].progress, 3, karts, 4);
       karts[i].update(dt, tr, t, 3);
 
       // Invariants.

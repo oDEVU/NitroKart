@@ -54,10 +54,16 @@ void Race::reset() {
   }
 
   // AI controllers (karts 1..3). Player kart has no AI.
+  // B3 (INSPIRATION §2): role-based rivals — COMET is the aggressive
+  // blocker (commits hard into corners), BLITZ the steady pacing kart,
+  // VOLT the erratic one (seeded wobble spikes). Skills stay as-is: pace
+  // is rubber-band territory; roles shape the line + mistake profile.
   const float aiSkills[3] = {0.90f, 0.84f, 0.78f};
+  const int aiRoles[3] = {AGGRESSIVE, STEADY, ERRATIC};
   for (int i = 0; i < 3; i++) {
-    ais[i].reset(aiSkills[i], 0xA111CEu + uint64_t(i) * 7919u);
+    ais[i].reset(aiSkills[i], 0xA111CEu + uint64_t(i) * 7919u, aiRoles[i]);
   }
+  playerBump = false;
 
   itemRng = Rng(0x5EED1234);
   standings = {0, 1, 2, 3};
@@ -77,6 +83,7 @@ void Race::step(float dt) {
 
   goFlash = std::max(0.f, goFlash - dt);
   time += dt;
+  playerBump = false; // per-tick audio hook (see collision loop below)
   track.updateItems(dt);
 
   // --- inputs ---
@@ -85,7 +92,9 @@ void Race::step(float dt) {
   karts[playerIdx].steer = input.steer;
   karts[playerIdx].drift = input.drift;
   for (int i = 1; i < kKarts; i++) {
-    ais[i - 1].update(karts[i], track, time, karts[playerIdx].progress, laps);
+    // Full field passed for simple proximity avoidance (INSPIRATION §2).
+    ais[i - 1].update(karts[i], track, time, karts[playerIdx].progress,
+                      laps, karts, kKarts);
   }
 
   // --- physics ---
@@ -135,6 +144,19 @@ void Race::step(float dt) {
   const physics::Tuning ct; // only restitution/friction are read here
   for (int i = 0; i < kKarts; i++) {
     for (int j = i + 1; j < kKarts; j++) {
+      // B3: bump audio hook — significant CONTACT (touching + approaching
+      // faster than 5 m/s along the contact normal) involving the player
+      // plays the collision thud. AI-vs-AI bumps stay silent (the rebound
+      // is visible; a bump every time two rivals brush would be noise).
+      if (i == 0 || j == 0) {
+        Vec3 d = karts[j].pos - karts[i].pos;
+        float dist = std::sqrt(d.x * d.x + d.z * d.z);
+        if (dist < 2.f * kRad && dist > 1e-4f) {
+          Vec3 n = d * (1.f / dist);
+          float vRelN = (karts[j].vel - karts[i].vel).dot(n);
+          if (vRelN < -5.f) playerBump = true;
+        }
+      }
       physics::collideKarts(karts[i], karts[j], kRad, ct);
     }
   }

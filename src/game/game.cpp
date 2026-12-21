@@ -373,6 +373,23 @@ void Game::renderScene() {
 // --------------------------------------------------------------------------
 
 void Game::postStep() {
+  // B3: continuous engine + screech layers (cheap atomics; the audio
+  // thread handles muting, so these run even when muted/off). Engine
+  // speed normalizes to the player's OWN class top speed (kart classes
+  // differ); screech intensity comes from drift slip. (setEngine existed
+  // but was never called — the hum sat at idle for the whole v2/v3.)
+  if (state_ == kRacing && !race_.isFinished()) {
+    const Kart& p = race_.karts[race_.playerIdx];
+    audio_.setEngine(std::min(p.speed / std::max(p.maxSpeed, 1.f), 1.f),
+                     p.boostTimer > 0.f);
+    audio_.setScreech(p.drifting
+                          ? std::min(std::fabs(p.latSpeed()) / 6.f, 1.f)
+                          : 0.f);
+  } else {
+    audio_.setEngine(0.f, false);
+    audio_.setScreech(0.f);
+  }
+
   if (!audio_.ok() || muted_) return;
 
   // Countdown beeps.
@@ -425,6 +442,10 @@ void Game::postStep() {
   float bt = race_.karts[race_.playerIdx].boostTimer;
   if (bt > prevBoost_ + 0.05f) audio_.playEvent(4);
   prevBoost_ = bt;
+
+  // B3: collision bump (player involved in a significant contact this
+  // tick — race.cpp sets the flag; the rebound itself is the visual).
+  if (race_.playerBump) audio_.playEvent(6);
 
   // BOO victim flash: the player got slowed by a NEARBY rival's item. The
   // old build slowed the whole field silently — playtest-3: "slowed without

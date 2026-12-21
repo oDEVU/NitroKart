@@ -32,6 +32,9 @@ struct Race {
   float goFlash = 0.f;         // seconds since GO (for HUD "GO!" flash)
   float time = 0.f;            // race clock (seconds)
   std::vector<int> standings;  // kart indices, best first
+  bool playerBump = false;     // B3: player kart was in a significant
+                               // collision this tick (audio hook; cleared
+                               // at the top of each racing step)
 
   int playerIdx = 0;
 

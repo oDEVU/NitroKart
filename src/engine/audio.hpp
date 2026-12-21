@@ -16,8 +16,13 @@ public:
 
   // Called every frame from the game loop.
   void setEngine(float speedNorm, bool boosting);
+  // B3: continuous drift screech layer (tire squeal). intensity 0..1 from
+  // the player's drift slip; the audio thread ramps it in/out smoothly.
+  // Continuous (not a one-shot) because a drift lasts seconds — a burst
+  // would cut off mid-slide.
+  void setScreech(float intensity);
   // One-shot sounds: 0=countdown beep, 1=GO, 2=item pickup, 3=lap,
-  // 4=boost whoosh, 5=finish fanfare.
+  // 4=boost whoosh, 5=finish fanfare, 6=collision bump.
   void playEvent(int event);
   void setMuted(bool m) { muted_ = m; }
 
@@ -27,6 +32,7 @@ private:
   bool ok_ = false;
   std::atomic<float> speedNorm_{0.f};
   std::atomic<bool> boosting_{false};
+  std::atomic<float> screech_{0.f};
   std::atomic<bool> muted_{false};
   std::atomic<int> pendingEvent_{-1};
   std::atomic<bool> running_{false};

@@ -89,6 +89,10 @@ void AudioEngine::setEngine(float speedNorm, bool boosting) {
   boosting_ = boosting;
 }
 
+void AudioEngine::setScreech(float intensity) {
+  screech_ = std::clamp(intensity, 0.f, 1.f);
+}
+
 void AudioEngine::playEvent(int event) {
   if (muted_) return;
   pendingEvent_ = event;
@@ -111,6 +115,14 @@ void AudioEngine::threadMain() {
   float tonePhase = 0.f;
   bool whoosh = false;
   float whooshAmp = 0.f;
+  // B3: collision bump (short low thud + noise crack) and continuous
+  // drift screech (resonant noise + tonal carrier, intensity-driven).
+  bool bump = false;
+  float bumpAmp = 0.f;
+  float bumpPhase = 0.f;
+  float screechVolSmooth = 0.f;
+  float screechNoise = 0.f;
+  float screechPhase = 0.f;
 
   auto whiteNoise = [&]() {
     // xorshift32 -> [-1,1]
@@ -121,10 +133,13 @@ void AudioEngine::threadMain() {
   };
 
   while (running_) {
-    // Latch a pending event.
+    // Latch a pending event. Layers are independent now (notes + whoosh +
+    // bump can overlap): the old `!whoosh` gate silently DROPPED any event
+    // latched during a whoosh — fine when the whoosh died in 3 ms, but it
+    // would eat lap/item tones once the whoosh tail is audible (~0.2 s).
     int ev = pendingEvent_.exchange(-1);
-    if (ev >= 0 && !whoosh) {
-      notes = nullptr;
+    if (ev >= 0) {
+      notes = nullptr; // any new event cancels an in-progress tone run
       switch (ev) {
         case 0: notes = kCountdownNotes; noteCount = 1; break;
         case 1: notes = kGoNotes; noteCount = 1; break;
@@ -132,6 +147,8 @@ void AudioEngine::threadMain() {
         case 3: notes = kLapNotes; noteCount = 1; break;
         case 5: notes = kFanfareNotes; noteCount = 4; break;
         case 4: whoosh = true; whooshAmp = 0.5f; break;
+        case 6: bump = true; bumpAmp = 0.6f; bumpPhase = 0.f; break;
+        default: break;
       }
       if (notes) {
         noteIdx = 0;
@@ -142,7 +159,7 @@ void AudioEngine::threadMain() {
 
     bool muted = muted_;
     float sn = speedNorm_;
-    float boostTarget = boosting_ ? 1.f : 0.f;
+    float scAmt = screech_; // cached per chunk (was: unused boostTarget)
 
     for (int i = 0; i < kChunk; i++) {
       float s = 0.f;
@@ -162,6 +179,30 @@ void AudioEngine::threadMain() {
       float boostAmt = boosting_ ? 1.f : 0.f;
       s += boostNoise * boostAmt * 0.10f;
 
+      // --- B3: collision bump (event 6): short low thud + noise crack.
+      // Decay per SAMPLE: 0.9996 -> ~0.2 s audible tail (the old whoosh
+      // decayed 0.965/sample = ~3 ms = an inaudible click; fixed below).
+      if (bump) {
+        bumpPhase += 2.f * float(kPi) * 108.f / float(kRate);
+        if (bumpPhase > float(kPi) * 2.f) bumpPhase -= float(kPi) * 2.f;
+        bumpAmp *= 0.9996f;
+        s += std::sin(bumpPhase) * bumpAmp * 0.55f;
+        s += std::sin(bumpPhase * 2.7f) * bumpAmp * 0.2f; // metallic edge
+        s += whiteNoise() * bumpAmp * 0.25f;              // impact crack
+        if (bumpAmp < 0.01f) bump = false;
+      }
+
+      // --- B3: drift screech (continuous, intensity-driven): resonant
+      // noise + tonal carrier reads as tire squeal; freq rises with slide
+      // intensity, volume ramps in/out over ~30 ms so drifts don't pop.
+      float scT = muted ? 0.f : scAmt * 0.22f;
+      screechVolSmooth += (scT - screechVolSmooth) * 0.003f;
+      screechNoise += (whiteNoise() - screechNoise) * 0.45f;
+      screechPhase += 2.f * float(kPi) * (940.f + 380.f * scAmt) / float(kRate);
+      if (screechPhase > float(kPi) * 2.f) screechPhase -= float(kPi) * 2.f;
+      s += (std::sin(screechPhase) * 0.55f + screechNoise * 0.45f) *
+           screechVolSmooth;
+
       // --- one-shot event tones ---
       if (notes && noteIdx < noteCount) {
         float dur = notes[noteIdx].dur;
@@ -178,7 +219,10 @@ void AudioEngine::threadMain() {
         }
       }
       if (whoosh) {
-        whooshAmp *= 0.965f;
+        // Decay per SAMPLE: 0.9995 -> ~0.2 s audible tail. (The old 0.965
+        // decayed to nothing in ~3 ms — the "boost whoosh" was an
+        // inaudible click, found during the B3 audio pass.)
+        whooshAmp *= 0.9995f;
         s += whiteNoise() * whooshAmp * 0.4f;
         if (whooshAmp < 0.01f) whoosh = false;
       }
