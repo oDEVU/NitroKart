@@ -190,8 +190,12 @@ void AudioEngine::threadMain() {
     if (stream && !muted) {
       SDL_PutAudioStreamData(stream, buf.data(), int(kChunk * sizeof(int16_t)));
     }
-    // Pace ourselves to real time (the stream buffers the slack).
-    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    // Pace ourselves to EXACTLY the sample rate: kChunk samples per
+    // kChunk/kRate seconds. The old fixed 20 ms sleep fed ~51 k samples/s
+    // against a 44.1 k/s drain, so the surplus piled up in the stream
+    // buffer forever (unbounded growth + growing latency over a session).
+    std::this_thread::sleep_for(
+        std::chrono::microseconds(int64_t(kChunk) * 1000000 / int64_t(kRate)));
   }
 }
 

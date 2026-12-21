@@ -944,7 +944,19 @@ bool VulkanContext::createTransferResources() {
   // would, which is illegal — VUID-vkResetCommandPool-commandPool-00040).
   ci.flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
   for (uint32_t i = 0; i < kMaxFramesInFlight; i++) {
-    if (vkCreateCommandPool(device_, &ci, nullptr, &cmdPools_[i]) != VK_SUCCESS) return false;
+    if (vkCreateCommandPool(device_, &ci, nullptr, &cmdPools_[i]) != VK_SUCCESS)
+      return false;
+    // Pre-allocate this slot's command buffer ONCE. beginFrame resets it in
+    // place (vkResetCommandBuffer); the old code reset the pool and
+    // re-allocated every frame, and that reset+alloc cycle made the driver
+    // allocator grow ~1.5 MB/s (v3 leak hunt: "lags after a while").
+    VkCommandBufferAllocateInfo ai{};
+    ai.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
+    ai.commandPool = cmdPools_[i];
+    ai.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+    ai.commandBufferCount = 1;
+    if (vkAllocateCommandBuffers(device_, &ai, &cmdBuffs_[i]) != VK_SUCCESS)
+      return false;
   }
   return true;
 }
@@ -1210,13 +1222,21 @@ bool VulkanContext::beginFrame(uint32_t* imageIndexOut) {
   // With FIFO presentation this doubles as a vsync-style throttle.
   vkQueueWaitIdle(presentQ_);
 
-  vkResetCommandPool(device_, cmdPools_[f], 0);
-  VkCommandBufferAllocateInfo ca{};
-  ca.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
-  ca.commandPool = cmdPools_[f];
-  ca.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
-  ca.commandBufferCount = 1;
-  if (vkAllocateCommandBuffers(device_, &ca, &cmdBuffs_[f]) != VK_SUCCESS) return false;
+  // Reset this slot's pre-allocated command buffer in place (no per-frame
+  // pool reset + allocate — see the pool-creation comment: that cycle grew
+  // the driver allocator without bound).
+  if (cmdBuffs_[f] == VK_NULL_HANDLE) {
+    VkCommandBufferAllocateInfo ca{};
+    ca.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
+    ca.commandPool = cmdPools_[f];
+    ca.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+    ca.commandBufferCount = 1;
+    if (vkAllocateCommandBuffers(device_, &ca, &cmdBuffs_[f]) != VK_SUCCESS)
+      return false;
+  } else {
+    VkResult rr = vkResetCommandBuffer(cmdBuffs_[f], 0);
+    if (rr != VK_SUCCESS) return false;
+  }
 
   // acquire
   VkResult ar = vkAcquireNextImageKHR(device_, swapchain_, UINT64_MAX,
