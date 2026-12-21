@@ -45,6 +45,7 @@ private:
   void startRace();
   void computeBounds();       // track bbox for the orbit camera + minimap
   void selectLayout(int idx); // B1: rebuild track + world mesh for a circuit
+  void menuCycle(int dir);    // B1/B4/B5: cycle the value on the menu row
 
   Renderer renderer_;
   AudioEngine audio_;
@@ -60,6 +61,7 @@ private:
 
   int state_ = kMenu;
   float menuT_ = 0.f;
+  int menuRow_ = 0;        // B1/B4/B5: selected picker row (0=course,1=kart,2=laps)
   float totalTime_ = 0.f;
   int frameCount_ = 0;
   const char* dumpDir_ = nullptr; // DEBUG ONLY (--dump-post one-shot)

@@ -16,10 +16,11 @@ struct PlayerInput {
 
 struct Race {
   static constexpr int kKarts = 4;
-  static constexpr int kLaps = 3;
 
   Track track;
   int layoutIdx = 0;           // selected circuit (B1 course picker)
+  int kartClass = 0;           // B4: player's selected kart archetype
+  int laps = 3;                // B5: race length (3 / 5 / 7, menu-selectable)
   Kart karts[kKarts];          // index 0 = player, 1..3 = AI
   AIController ais[kKarts - 1];
   PlayerInput input;

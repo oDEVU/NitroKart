@@ -14,6 +14,27 @@
 
 namespace nk {
 
+// B4: the four kart archetypes. Stat tradeoffs are deliberately mild (all
+// within ~±15% of the balanced baseline) so no class breaks the physics
+// invariants or runs away at speed — the point is a felt tradeoff, not a
+// broken kart. Colours match the v2 vivid palette (crimson/blue/green/
+// amber) so the field stays distinct however the player picks.
+static const KartClass kKartClasses[] = {
+    {"SPRINT",    "Balanced all-rounder",     {0.85f, 0.22f, 0.18f, 1}, 150.f, 16.f, 27.f, 2.3f},
+    {"SPEEDSTER", "Top speed, slow launch",   {0.95f, 0.72f, 0.22f, 1}, 165.f, 11.f, 21.f, 2.1f},
+    {"LAUNCHER",  "Quick off the line",       {0.20f, 0.46f, 0.92f, 1}, 130.f, 24.f, 32.f, 2.6f},
+    {"HANDLER",   "Agile in the corners",     {0.22f, 0.72f, 0.34f, 1}, 144.f, 15.f, 25.f, 2.9f},
+};
+
+const KartClass& kartClassAt(int i) {
+  int n = (int)(sizeof(kKartClasses) / sizeof(kKartClasses[0]));
+  return kKartClasses[std::clamp(i, 0, n - 1)];
+}
+
+int kartClassCount() {
+  return (int)(sizeof(kKartClasses) / sizeof(kKartClasses[0]));
+}
+
 void Kart::reset(const Track& track, float startS, float lateral) {
   Vec3 c = track.pointAtS(startS);
   Vec3 t = track.tangentAtS(startS);

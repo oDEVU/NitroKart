@@ -7,6 +7,27 @@
 
 namespace nk {
 
+// B4: kart archetype ("class") — a stat tradeoff the player picks on the
+// title screen. Each class trades top speed against acceleration, braking
+// and steering agility, and carries a signature paint colour. The player
+// drives the selected class; the three AI rivals take the other three, so
+// the field always spans all four archetypes. Class 0 (SPRINT) matches the
+// Kart default stats, so the headless --selftest physics scenarios are
+// unaffected by this table.
+struct KartClass {
+  const char* name;   // display name (picker + results)
+  const char* blurb;  // short punchy description (menu card)
+  Vec4 color;         // signature paint colour
+  float maxSpeedKmh;  // top speed (HUD shows km/h)
+  float accel;        // engine accel (m/s^2)
+  float brakeDecel;   // brake decel (m/s^2)
+  float steerRate;    // rad/s steering authority at speed
+};
+
+// The four archetypes (table lives in kart.cpp).
+const KartClass& kartClassAt(int i);
+int kartClassCount();
+
 // Kart state = physics::RigidState (pos/vel/yaw/yawRate — a real velocity
 // vector, not a scalar stepped along the heading) + race bookkeeping.
 // `speed` is a DERIVED readout (signed longitudinal velocity) refreshed

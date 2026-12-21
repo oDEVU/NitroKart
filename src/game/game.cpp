@@ -89,6 +89,31 @@ void Game::selectLayout(int idx) {
   menuT_ = 0.f; // restart the orbit animation on the new circuit
 }
 
+// B1/B4/B5: cycle the value on the currently-selected menu row. Row 0 =
+// circuit (rebuilds track+mesh), row 1 = kart archetype, row 2 = lap count
+// (3 / 5 / 7). Kart/lap choices are stored on the Race and applied when the
+// race starts; only a course change rebuilds geometry.
+void Game::menuCycle(int dir) {
+  switch (menuRow_) {
+    case 0:
+      selectLayout((race_.layoutIdx + dir + Track::layoutCount()) %
+                   Track::layoutCount());
+      break;
+    case 1:
+      race_.kartClass = (race_.kartClass + dir + kartClassCount()) %
+                        kartClassCount();
+      break;
+    case 2: {
+      static const int opts[3] = {3, 5, 7};
+      int idx = 0;
+      for (int i = 0; i < 3; i++)
+        if (opts[i] == race_.laps) idx = i;
+      race_.laps = opts[(idx + dir + 3) % 3];
+      break;
+    }
+  }
+}
+
 void Game::run(float maxSeconds) {
   using Clock = std::chrono::steady_clock;
   auto frameStart = Clock::now();
@@ -171,6 +196,8 @@ void Game::updateInput() {
   bool mEdge = held(SDL_SCANCODE_M) && !prevKeys_[SDL_SCANCODE_M];
   bool leftEdge = held(SDL_SCANCODE_LEFT) && !prevKeys_[SDL_SCANCODE_LEFT];
   bool rightEdge = held(SDL_SCANCODE_RIGHT) && !prevKeys_[SDL_SCANCODE_RIGHT];
+  bool upEdge = held(SDL_SCANCODE_UP) && !prevKeys_[SDL_SCANCODE_UP];
+  bool downEdge = held(SDL_SCANCODE_DOWN) && !prevKeys_[SDL_SCANCODE_DOWN];
 
   // --- state transitions ---
   if (mEdge) {
@@ -179,11 +206,12 @@ void Game::updateInput() {
   }
   switch (state_) {
     case kMenu:
-      // B1 course picker: left/right cycle the circuit (wrapping).
-      if (leftEdge)
-        selectLayout((race_.layoutIdx + Track::layoutCount() - 1) %
-                     Track::layoutCount());
-      if (rightEdge) selectLayout((race_.layoutIdx + 1) % Track::layoutCount());
+      // B1/B4/B5 picker: up/down move between rows (course / kart / laps),
+      // left/right cycle the value on the selected row (wrapping).
+      if (upEdge) menuRow_ = std::max(0, menuRow_ - 1);
+      if (downEdge) menuRow_ = std::min(2, menuRow_ + 1);
+      if (leftEdge) menuCycle(-1);
+      if (rightEdge) menuCycle(+1);
       if (enterEdge) startRace();
       if (escEdge) quit_ = true;
       break;
@@ -205,7 +233,7 @@ void Game::updateInput() {
   if (state_ == kRacing) {
     if (opts_.autoDrive) {
       playerAI_.update(race_.karts[0], race_.track, race_.time,
-                       race_.karts[1].progress, Race::kLaps);
+                       race_.karts[1].progress, race_.laps);
       race_.input = {race_.karts[0].throttle, race_.karts[0].brake,
                      race_.karts[0].steer, race_.karts[0].drift};
     } else {
@@ -371,7 +399,7 @@ void Game::postStep() {
     lastPlayerLaps_ = ld;
     if (race_.karts[race_.playerIdx].finished) {
       hudMsg_ = "FINISH!";
-    } else if (ld + 1 == Race::kLaps) {
+    } else if (ld + 1 == race_.laps) {
       hudMsg_ = "FINAL LAP!";
     } else {
       char buf[32];
@@ -422,27 +450,53 @@ void Game::buildHud() {
 
   switch (state_) {
     case kMenu: {
-      hud_.textCentered(float(width_) * 0.5f, 70.f, 6.0f, gold, "NITRO KART");
-      hud_.textCentered(float(width_) * 0.5f, 155.f, 2.0f, white,
-                        "A 3D KART RACER IN VULKAN");
+      const float cx = float(width_) * 0.5f;
+      hud_.textCentered(cx, 55.f, 6.0f, gold, "NITRO KART");
+      hud_.textCentered(cx, 135.f, 2.0f, white, "A 3D KART RACER IN VULKAN");
 
-      // B1 course picker card: label + current circuit + cycle hint.
-      const char* courseName = Track::layouts()[race_.layoutIdx].name;
-      hud_.textCentered(float(width_) * 0.5f, 235.f, 1.5f, dim, "COURSE");
-      hud_.textCentered(float(width_) * 0.5f, 262.f, 3.0f, gold, courseName);
-      hud_.textCentered(float(width_) * 0.5f, 312.f, 1.5f, dim,
-                        "<   LEFT / RIGHT   >   CYCLE CIRCUIT");
+      // --- B1/B4/B5 picker: three scannable rows; the selected row is
+      // highlighted (gold + ">") and carries a "< >" cycle hint.
+      char vals[3][48];
+      std::snprintf(vals[0], sizeof(vals[0]), "%s",
+                    Track::layouts()[race_.layoutIdx].name);
+      std::snprintf(vals[1], sizeof(vals[1]), "%s",
+                    kartClassAt(race_.kartClass).name);
+      std::snprintf(vals[2], sizeof(vals[2]), "%d LAPS", race_.laps);
+      const char* labels[3] = {"COURSE", "KART", "LAPS"};
+      const float py = 205.f;
+      for (int r = 0; r < 3; r++) {
+        const bool sel = (r == menuRow_);
+        const float rx = cx - 235.f;
+        const Vec4 col = sel ? gold : dim;
+        hud_.textf(rx, py + r * 46.f, 1.5f, col, sel ? "> " : "   ");
+        hud_.textf(rx + 27.f, py + r * 46.f, 1.5f, col, labels[r]);
+        const float vw = hud_.textf(rx + 130.f, py + r * 46.f, 2.0f,
+                                    sel ? gold : white, vals[r]);
+        if (sel)
+          hud_.textf(rx + 130.f + vw + 22.f, py + r * 46.f, 1.5f, dim, "<  >");
+      }
+      // Scannable description of the selected option (INSPIRATION §3.3:
+      // punchy cards, not walls of text).
+      char infoBuf[64];
+      const char* info = "";
+      if (menuRow_ == 1) {
+        info = kartClassAt(race_.kartClass).blurb;
+      } else if (menuRow_ == 0) {
+        std::snprintf(infoBuf, sizeof(infoBuf), "%.0f m per lap",
+                      race_.track.totalLen);
+        info = infoBuf;
+      }
+      if (info[0]) hud_.textCentered(cx, 348.f, 1.3f, dim, info);
 
       if (std::sin(menuT_ * 3.f) > -0.4f) {
-        hud_.textCentered(float(width_) * 0.5f, 395.f, 2.5f, gold,
-                          "PRESS ENTER TO RACE");
+        hud_.textCentered(cx, 408.f, 2.5f, gold, "PRESS ENTER TO RACE");
       }
-      float y = float(height_) - 150.f;
-      hud_.textCentered(float(width_) * 0.5f, y, 1.5f, dim,
-                        "W/S  THROTTLE + BRAKE    A/D  STEER");
-      hud_.textCentered(float(width_) * 0.5f, y + 24.f, 1.5f, dim,
-                        "SHIFT + STEER AT SPEED TO DRIFT (RELEASE FOR MINI-TURBO)");
-      hud_.textCentered(float(width_) * 0.5f, y + 48.f, 1.5f, dim,
+      const float y = float(height_) - 150.f;
+      hud_.textCentered(cx, y, 1.5f, dim,
+                        "UP / DOWN  SELECT      LEFT / RIGHT  CHANGE");
+      hud_.textCentered(cx, y + 24.f, 1.5f, dim,
+                        "W/S THROTTLE+BRAKE    A/D STEER    SHIFT DRIFT");
+      hud_.textCentered(cx, y + 48.f, 1.5f, dim,
                         "ENTER START   ESC QUIT   R RESTART   M MUTE");
       break;
     }
@@ -450,7 +504,7 @@ void Game::buildHud() {
       // Lap + position (top-left).
       const Kart& p = race_.karts[race_.playerIdx];
       hud_.textf(16, 12, 2.0f, white, "LAP %d/%d",
-                 std::min(p.lapsDone + 1, Race::kLaps), Race::kLaps);
+                 std::min(p.lapsDone + 1, race_.laps), race_.laps);
       hud_.textf(16, 40, 2.0f, white, "POS %d/%d", race_.playerPosition(),
                  Race::kKarts);
 

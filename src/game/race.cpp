@@ -27,27 +27,29 @@ void Race::reset() {
   // Grid: all karts at s=0, spread laterally across the road.
   const float lats[4] = {-4.5f, -1.5f, 1.5f, 4.5f};
   const char* names[4] = {"YOU", "COMET", "BLITZ", "VOLT"};
-  // v2 palette ("vivid cartoon sunny"): saturated, bright, toy-like — the
-  // kart-racer house style (Mario Kart / Crash references: vivid palette,
-  // strong sunny daylight, NOT desaturated). The composite adds a small
-  // saturation lift on top.
-  const Vec4 cols[4] = {
-      {0.85f, 0.22f, 0.18f, 1.f}, // player: vivid crimson
-      {0.20f, 0.46f, 0.92f, 1.f}, // COMET: vivid blue
-      {0.22f, 0.72f, 0.34f, 1.f}, // BLITZ: vivid green
-      {0.95f, 0.72f, 0.22f, 1.f}, // VOLT: vivid amber
-  };
-  const float skills[4] = {1.00f, 0.98f, 0.96f, 0.94f};
+
+  // B4: kart archetypes. The player drives the selected class; the three AI
+  // rivals take the OTHER three (in order), so the field always spans all
+  // four archetypes with distinct vivid paints (the v2 "cartoon sunny"
+  // palette lives in the KartClass table). Class stats replace the old fixed
+  // 150 km/h / 16 / 27 / 2.3 defaults. AI pace (skill) stays controller-
+  // managed (rubber band), so the class only sets the base chassis.
+  int pc = std::clamp(kartClass, 0, kartClassCount() - 1);
+  int aiClass[3];
+  int na = 0;
+  for (int c = 0; c < kartClassCount() && na < 3; c++)
+    if (c != pc) aiClass[na++] = c;
 
   for (int i = 0; i < kKarts; i++) {
+    const KartClass& kc = kartClassAt(i == 0 ? pc : aiClass[i - 1]);
     karts[i].id = i;
     karts[i].name = names[i];
-    karts[i].color = cols[i];
-    karts[i].maxSpeed = 150.f / 3.6f; // 150 km/h top speed (HUD shows m/s * 3.6)
-    karts[i].accel = 16.f;
-    karts[i].brakeDecel = 27.f;
-    karts[i].steerRate = 2.3f;
-    karts[i].skill = skills[i];
+    karts[i].color = kc.color;
+    karts[i].maxSpeed = kc.maxSpeedKmh / 3.6f; // HUD shows m/s * 3.6
+    karts[i].accel = kc.accel;
+    karts[i].brakeDecel = kc.brakeDecel;
+    karts[i].steerRate = kc.steerRate;
+    karts[i].skill = 1.0f; // player: no band; AI: overwritten each tick
     karts[i].reset(track, 0.f, lats[i]);
   }
 
@@ -83,12 +85,12 @@ void Race::step(float dt) {
   karts[playerIdx].steer = input.steer;
   karts[playerIdx].drift = input.drift;
   for (int i = 1; i < kKarts; i++) {
-    ais[i - 1].update(karts[i], track, time, karts[playerIdx].progress, kLaps);
+    ais[i - 1].update(karts[i], track, time, karts[playerIdx].progress, laps);
   }
 
   // --- physics ---
   for (int i = 0; i < kKarts; i++) {
-    karts[i].update(dt, track, time, kLaps);
+    karts[i].update(dt, track, time, laps);
   }
 
   // --- item boxes ---
