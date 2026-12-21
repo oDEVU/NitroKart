@@ -4,7 +4,20 @@ A Mario-Kart-style 3D kart racing game written in **C++20** with **Vulkan**
 for rendering and **SDL3** for windowing/input. Built to run on Linux
 (NixOS-friendly via the project flake).
 
-![style](docs/screenshot.png)
+## Screenshots
+
+**Main menu** — course / kart / laps picker; gold = the selected row.
+
+![Main menu](docs/menu.png)
+
+**Race** — semi-transparent slanted HUD panels over the scene; the
+minimap is a framed track ribbon.
+
+![Race](docs/race.png)
+
+**Results** — standings card; the player's row is the gold accent.
+
+![Results](docs/results.png)
 
 ## Features
 
@@ -140,7 +153,7 @@ src/
     race.*            race state machine (countdown/laps/standings/results)
     game.*            top-level game loop, states, input, HUD drawing
 docs/
-  PLAN.md PROGRESS.md DECISIONS.md TODO.md screenshot.png
+  PLAN.md PROGRESS.md DECISIONS.md TODO.md menu.png race.png results.png
 assets/               CC0 3D models (kart + nature pack) + source/license notes
 shaders/              scene / sky / hud + post chain: ssao, bright, blur,
                       composite (GLSL -> SPIR-V at build time)
