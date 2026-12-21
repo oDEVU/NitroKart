@@ -175,13 +175,16 @@ void Game::updateInput() {
       playerAI_.update(race_.karts[0], race_.track, race_.time,
                        race_.karts[1].progress, Race::kLaps);
       race_.input = {race_.karts[0].throttle, race_.karts[0].brake,
-                     race_.karts[0].steer};
+                     race_.karts[0].steer, race_.karts[0].drift};
     } else {
       float throttle = (held(SDL_SCANCODE_W) || held(SDL_SCANCODE_UP)) ? 1.f : 0.f;
       float brake = (held(SDL_SCANCODE_S) || held(SDL_SCANCODE_DOWN)) ? 1.f : 0.f;
       float steer = (held(SDL_SCANCODE_D) || held(SDL_SCANCODE_RIGHT) ? 1.f : 0.f) -
                     (held(SDL_SCANCODE_A) || held(SDL_SCANCODE_LEFT) ? 1.f : 0.f);
-      race_.input = {throttle, brake, steer};
+      // Drift button: either Shift (arcade kart convention — dedicated,
+      // so drifting isn't tangled with braking any more).
+      float drift = (held(SDL_SCANCODE_LSHIFT) || held(SDL_SCANCODE_RSHIFT)) ? 1.f : 0.f;
+      race_.input = {throttle, brake, steer, drift};
     }
   }
 
@@ -367,7 +370,7 @@ void Game::buildHud() {
       hud_.textCentered(float(width_) * 0.5f, y, 1.5f, dim,
                         "W/S  THROTTLE + BRAKE    A/D  STEER");
       hud_.textCentered(float(width_) * 0.5f, y + 24.f, 1.5f, dim,
-                        "HOLD BRAKE + STEER AT SPEED TO DRIFT (CHARGE BOOST)");
+                        "SHIFT + STEER AT SPEED TO DRIFT (RELEASE FOR MINI-TURBO)");
       hud_.textCentered(float(width_) * 0.5f, y + 48.f, 1.5f, dim,
                         "ENTER START   ESC QUIT   R RESTART   M MUTE");
       break;
@@ -393,6 +396,22 @@ void Game::buildHud() {
       // Speed (bottom-left).
       hud_.textf(16, float(height_) - 44, 2.0f, white, "%d KM/H",
                  int(std::fabs(p.speed) * 3.6f));
+
+      // Drift charge meter (above the speed): stage-coloured fill while
+      // drifting — grey (charging) -> blue -> orange -> purple (max charge).
+      // Release past the first stage fires the mini-turbo.
+      if (p.drifting) {
+        const float mx = 16.f, my = float(height_) - 66.f;
+        const float mw = 130.f, mh = 8.f;
+        hud_.rect(mx, my, mw, mh, Vec4{0.08f, 0.08f, 0.10f, 1}); // track
+        float frac = p.driftCharge / 2.6f;
+        if (frac > 1.f) frac = 1.f;
+        Vec4 stage = p.driftCharge < 0.7f ? Vec4{0.45f, 0.50f, 0.62f, 1}
+                   : p.driftCharge < 1.4f ? Vec4{0.30f, 0.55f, 0.95f, 1}
+                   : p.driftCharge < 2.1f ? Vec4{0.95f, 0.60f, 0.20f, 1}
+                                          : Vec4{0.78f, 0.38f, 0.88f, 1};
+        hud_.rect(mx, my, mw * frac, mh, stage);
+      }
 
       // Countdown / GO / messages (center).
       if (race_.isCountdown()) {

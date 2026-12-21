@@ -69,7 +69,7 @@ SDL3 and `glslangValidator` works. Point CMake at them if needed.
 | `W` / `↑` | Accelerate |
 | `S` / `↓` | Brake / reverse |
 | `A` `D` / `←` `→` | Steer |
-| Hold `S` while steering at speed | Charge drift boost (release `S` for mini-turbo) |
+| `Shift` + steer at speed | Drift: slide outward, charge mini-turbo, release for boost |
 | `Enter` | Start race / restart / menu |
 | `Esc` | Pause (in pause: resume / restart / quit) |
 | `R` | Restart race |

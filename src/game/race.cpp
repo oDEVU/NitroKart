@@ -80,6 +80,7 @@ void Race::step(float dt) {
   karts[playerIdx].throttle = input.throttle;
   karts[playerIdx].brake = input.brake;
   karts[playerIdx].steer = input.steer;
+  karts[playerIdx].drift = input.drift;
   for (int i = 1; i < kKarts; i++) {
     ais[i - 1].update(karts[i], track, time, karts[playerIdx].progress, kLaps);
   }

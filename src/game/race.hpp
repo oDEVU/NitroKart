@@ -11,7 +11,7 @@
 namespace nk {
 
 struct PlayerInput {
-  float throttle = 0.f, brake = 0.f, steer = 0.f;
+  float throttle = 0.f, brake = 0.f, steer = 0.f, drift = 0.f;
 };
 
 struct Race {

@@ -17,7 +17,7 @@ struct Kart {
   float speed = 0; // m/s along heading (negative = reversing)
 
   // --- input (set each tick by player input or AI) ---
-  float throttle = 0, brake = 0, steer = 0;
+  float throttle = 0, brake = 0, steer = 0, drift = 0;
 
   // --- race progress ---
   float progress = 0; // continuous arc-length position on the centerline
@@ -34,6 +34,8 @@ struct Kart {
   float slowTimer = 0;   // from BOO item
   float driftCharge = 0;
   bool drifting = false;
+  int driftDir = 0;   // slide side, locked at drift entry (steer sign)
+  float driftSlip = 0; // current outward slide speed (m/s)
   float respawnLock = 0; // controls disabled after respawn
   int lastItem = -1;     // 0 boost, 1 mega, 2 boo (for HUD flash)
 

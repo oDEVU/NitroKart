@@ -24,6 +24,8 @@ void Kart::reset(const Track& track, float startS, float lateral) {
   throttle = brake = steer = 0;
   boostTimer = slowTimer = driftCharge = respawnLock = 0;
   drifting = false;
+  driftSlip = 0;
+  driftDir = 0;
   lastItem = -1;
   lat = lateral;
 }
@@ -73,29 +75,49 @@ void Kart::update(float dt, const Track& track, float raceTime, int targetLaps) 
   // clamp
   speed = std::clamp(speed, -kReverseMax, maxS);
 
-  // --- steering ---
-  float authority = std::clamp(std::fabs(speed) / 10.f, 0.f, 1.f);
-  if (speed < 0) authority = -authority;
-  yaw += steer * steerRate * authority * dt;
-  yaw = normalizeAngle(yaw);
-
-  // --- drift charge (brake + steer at speed) ---
-  bool wantDrift = brake > 0.4f && std::fabs(steer) > 0.4f &&
-                   std::fabs(speed) > 0.55f * maxSpeed;
-  if (wantDrift) {
+  // --- drift (arcade slide + charge) ---
+  // Dedicated button (Shift). Entry needs speed; the slide direction locks
+  // to the steer sign at entry — the kart slides OUTWARD of the turn while
+  // the nose points sharper (Mario-Kart-style drift feel). Charge builds
+  // while drifting; releasing past 0.7 s fires a mini-turbo scaled by the
+  // charge. Drifting replaces braking (no brake penalty).
+  bool wantDrift = drift > 0.5f && std::fabs(speed) > 0.45f * maxS;
+  if (wantDrift && !drifting) {
     drifting = true;
-    driftCharge = std::min(driftCharge + dt, 2.6f);
-  } else if (drifting) {
+    driftDir = (steer >= 0.f) ? 1 : -1;
+    driftCharge = 0.f;
+    driftSlip = 0.f;
+  } else if (drifting && (drift <= 0.5f || std::fabs(speed) < 0.30f * maxS)) {
+    // released (or spun down): cash the charge
     if (driftCharge >= 0.7f) {
       boostTimer = std::max(boostTimer, 0.45f + driftCharge * 0.45f);
     }
     drifting = false;
-    driftCharge = 0;
+    driftCharge = 0.f;
+    driftSlip = 0.f;
+    driftDir = 0;
+  } else if (drifting) {
+    driftCharge = std::min(driftCharge + dt, 2.6f);
+    // slide ramps smoothly toward ~30% of speed
+    driftSlip += (0.30f * std::fabs(speed) - driftSlip) * std::min(1.f, 4.f * dt);
   }
+
+  // --- steering ---
+  float authority = std::clamp(std::fabs(speed) / 10.f, 0.f, 1.f);
+  if (speed < 0) authority = -authority;
+  // drifting bites harder: the slide needs sharper steering to hold the arc
+  yaw += steer * steerRate * (drifting ? 1.45f : 1.f) * authority * dt;
+  yaw = normalizeAngle(yaw);
 
   // --- move ---
   Vec3 f = forward();
   pos += f * (speed * dt);
+  if (drifting && driftSlip > 0.f) {
+    // slide outward of the turn (lat = +90° of heading; driftDir locks the
+    // steer sign at entry, so the slide always opposes the turn centre)
+    Vec3 lat{-f.z, 0.f, f.x};
+    pos += lat * (-driftDir) * (driftSlip * dt);
+  }
 
   // --- project progress + lap logic (progress is continuous, unwrapped) ---
   float newS = track.projectProgress(pos, progress);
@@ -142,6 +164,8 @@ void Kart::update(float dt, const Track& track, float raceTime, int targetLaps) 
     boostTimer = 0;
     driftCharge = 0;
     drifting = false;
+    driftSlip = 0;
+    driftDir = 0;
     respawnLock = 0.7f;
   }
 }
