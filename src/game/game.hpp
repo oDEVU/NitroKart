@@ -74,6 +74,7 @@ private:
   bool goPlayed_ = false;
   bool finishedPlayed_ = false;
   float prevBoost_ = 0.f;
+  float prevSlow_ = 0.f; // BOO-victim flash edge detection
   std::string hudMsg_;
   float hudMsgT_ = 0.f;
   bool muted_ = false;

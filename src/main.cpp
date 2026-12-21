@@ -320,12 +320,50 @@ int runSelftest(uint64_t seed) {
       }
     }
 
+    // (5) Tire scrub makes braking matter (playtest-3: "I never need to
+    // brake"): at top speed, throttle + full steer must LOSE speed — the
+    // scrub (20 m/s^2) outweighs engine accel (16) — so flat-out cornering
+    // is not free; brake or drift into turns.
+    {
+      RigidState s;
+      s.vel = Vec3{40.f, 0.f, 0.f};
+      Tuning t;
+      Forces f;
+      f.throttle = 1.f;
+      f.steer = 1.f;
+      f.maxSpeed = 40.f;
+      float v0 = s.longSpeed();
+      for (int i = 0; i < 60; i++) stepVehicle(s, f, t, dt); // 1 s
+      if (s.longSpeed() >= v0) {
+        std::printf("[selftest] FAIL: steer scrub missing (%.2f -> %.2f), "
+                    "braking would never matter\n", v0, s.longSpeed());
+        return 1;
+      }
+    }
+
+    // (6) Collision bounce quality (playtest-3: "karts just slow down very
+    // much... better to bounce off each other"): head-on equal-speed
+    // contact must rebound with ~most of the speed kept (restitution 0.9),
+    // not collapse it (the old 0.35 left ~35%).
+    {
+      RigidState a, b;
+      a.pos = Vec3{0, 0, 0}; a.vel = Vec3{30.f, 0, 0}; a.yaw = 0.f;
+      b.pos = Vec3{1.f, 0, 0}; b.vel = Vec3{-30.f, 0, 0}; b.yaw = kPi;
+      collideKarts(a, b, 0.8f, Tuning{});
+      if (std::fabs(a.longSpeed()) < 0.75f * 30.f ||
+          std::fabs(b.longSpeed()) < 0.75f * 30.f) {
+        std::printf("[selftest] FAIL: collision ate speed (%.2f / %.2f), "
+                    "bounce too weak\n", a.longSpeed(), b.longSpeed());
+        return 1;
+      }
+    }
+
     std::printf("[selftest] physics core: accel+cap, emergent drift slide, "
-                "grip, impulse momentum OK\n");
+                "grip, impulse momentum, steer scrub, bounce quality OK\n");
   }
 
   const char* names[4] = {"A1", "A2", "A3", "A4"};
-  const float skills[4] = {0.90f, 0.84f, 0.78f, 0.72f};
+  const float skills[4] = {0.96f, 0.92f, 0.88f, 0.84f};
   const float lats[4] = {-4.5f, -1.5f, 1.5f, 4.5f};
 
   Kart karts[4];

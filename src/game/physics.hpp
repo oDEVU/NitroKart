@@ -65,9 +65,21 @@ struct Tuning {
   float steerAuthoritySpeed = 10.f; // m/s for full steering authority
   float driftBite = 1.3f;     // yaw-rate multiplier while drifting
   float maxSlipFrac = 0.45;   // spin guard: |lat| <= frac*|long| + 1 (m/s)
+  // Tire scrub while steering: cornering bleeds speed proportional to steer
+  // input and speed (quadratic ramp to full by 25 m/s). At full steer near
+  // top speed the scrub OUTWEIGHS engine accel (16), so flat-out-ing a
+  // corner bleeds speed and the player must brake or drift into turns.
+  // Drifting keeps bite (the slide is the point): scrub is cut while
+  // drifting, making drift the fast cornering tool.
+  float steerScrub = 20.f;    // m/s^2 at full steer, top speed
+  float driftScrubCut = 0.55f; // scrub * (1 - cut) while drifting
   // --- collisions ---
-  float restitution = 0.35f;  // bounce factor on contact
-  float collideFriction = 0.25f; // tangential relative velocity removed
+  // Near-elastic bounce: "racing games are about speed" — karts rebound off
+  // each other instead of killing each other's speed. restitution 0.9 keeps
+  // ~90% of speed magnitude (directions reverse); tangential scrub is
+  // minimal (0.05) so grazing contacts don't drag speed down.
+  float restitution = 0.9f;   // bounce factor on contact
+  float collideFriction = 0.05f; // tangential relative velocity removed
 };
 
 // Per-tick force inputs (multipliers are computed by the caller from
@@ -121,6 +133,11 @@ inline void stepVehicle(RigidState& s, const Forces& f, const Tuning& t,
   if (f.throttle <= 0.f && f.brake <= 0.f) {
     aLong -= f.dragLin * vLong; // coast drag (linear, both directions)
   }
+  // Tire scrub while steering (see Tuning::steerScrub): cornering costs
+  // speed so braking/drift matter; cut while drifting.
+  float speedFrac = std::clamp(std::fabs(vLong) / 25.f, 0.f, 1.f);
+  aLong -= t.steerScrub * std::fabs(f.steer) * speedFrac * speedFrac *
+            (f.drifting ? (1.f - t.driftScrubCut) : 1.f);
 
   // --- lateral: tire grip spring + centrifugal frame term ---
   float g = t.gripStiff * f.gripMul;

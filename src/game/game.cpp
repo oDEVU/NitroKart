@@ -50,7 +50,7 @@ bool Game::init(SDL_Window* window, uint32_t w, uint32_t h,
 
   renderer_.setClearColor(Vec4{0.62f, 0.72f, 0.86f, 1.f});
   audio_.init(); // best effort: game runs silently if no audio device
-  playerAI_.reset(0.86f, 0xBEEFu);
+  playerAI_.reset(0.96f, 0xBEEFu);
 
   // Track bounding box (for the orbit camera + minimap).
   bMinX_ = bMaxX_ = race_.track.centerline[0].x;
@@ -201,6 +201,7 @@ void Game::startRace() {
   goPlayed_ = false;
   finishedPlayed_ = false;
   prevBoost_ = 0.f;
+  prevSlow_ = 0.f;
   hudMsg_.clear();
   hudMsgT_ = 0.f;
   // Snap the camera behind the player kart to avoid a swoop from the menu.
@@ -352,6 +353,17 @@ void Game::postStep() {
   float bt = race_.karts[race_.playerIdx].boostTimer;
   if (bt > prevBoost_ + 0.05f) audio_.playEvent(4);
   prevBoost_ = bt;
+
+  // BOO victim flash: the player got slowed by a NEARBY rival's item. The
+  // old build slowed the whole field silently — playtest-3: "slowed without
+  // a reason". Now the victim sees why.
+  float st = race_.karts[race_.playerIdx].slowTimer;
+  if (st > prevSlow_ + 0.05f) {
+    hudMsg_ = "BOO! SLOWED BY RIVAL";
+    hudMsgT_ = 1.8f;
+    audio_.playEvent(2);
+  }
+  prevSlow_ = st;
 }
 
 // --------------------------------------------------------------------------

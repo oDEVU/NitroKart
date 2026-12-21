@@ -36,7 +36,7 @@ void Race::reset() {
       {0.22f, 0.72f, 0.34f, 1.f}, // BLITZ: vivid green
       {0.95f, 0.72f, 0.22f, 1.f}, // VOLT: vivid amber
   };
-  const float skills[4] = {1.00f, 0.90f, 0.84f, 0.78f};
+  const float skills[4] = {1.00f, 0.96f, 0.92f, 0.88f};
 
   for (int i = 0; i < kKarts; i++) {
     karts[i].id = i;
@@ -103,9 +103,16 @@ void Race::step(float dt) {
       } else if (item == 1) {
         karts[i].boostTimer = std::max(karts[i].boostTimer, 2.6f);
       } else {
-        // BOO: scare everyone else.
+        // BOO: scare NEARBY rivals only (playtest-3: the old rule slowed
+        // EVERY other kart for 3 s, so a player on track "far from other
+        // cars" got mysteriously slowed whenever anyone else drew a BOO).
+        // Now: karts within 60 m of the owner, 1.8 s; the victim's HUD
+        // says why (game.cpp postStep "BOO! SLOWED BY RIVAL").
         for (int j = 0; j < kKarts; j++) {
-          if (j != i) karts[j].slowTimer = std::max(karts[j].slowTimer, 3.0f);
+          if (j == i) continue;
+          Vec3 d = karts[j].pos - karts[i].pos;
+          float dist = std::sqrt(d.x * d.x + d.z * d.z);
+          if (dist < 60.f) karts[j].slowTimer = std::max(karts[j].slowTimer, 1.8f);
         }
       }
     }

@@ -24,9 +24,11 @@ void AIController::update(Kart& k, const Track& tr, float raceTime,
     return;
   }
 
-  // Rubber band: drift skill toward the player's pace.
+  // Rubber band: drift skill toward the player's pace (playtest-3: "AI cars
+  // are slow" — the old ±10% band was too timid). ±20% now: karts well
+  // behind the player speed up, karts ahead ease off, bounded.
   float gap = playerProgress - k.progress; // > 0: player ahead
-  float rubber = std::clamp(gap / 220.f, -1.f, 1.f) * 0.10f;
+  float rubber = std::clamp(gap / 220.f, -1.f, 1.f) * 0.20f;
   k.skill = baseSkill * (1.f + rubber);
 
   // Lookahead target on the centerline, with a mild lateral wander so
@@ -47,9 +49,11 @@ void AIController::update(Kart& k, const Track& tr, float raceTime,
   k.throttle = 1.f;
 
   float maxS = 26.f * k.skill;
-  // Brake into sharp corners only when carrying too much speed.
-  k.brake = (std::fabs(err) > 0.55f && std::fabs(k.speed) > 0.66f * maxS)
-                ? 0.55f
+  // Brake into sharp corners when carrying too much speed. Tire scrub now
+  // bleeds speed in turns (playtest-3: braking should matter), so the AI
+  // brakes a touch earlier and harder to keep its lap pace competitive.
+  k.brake = (std::fabs(err) > 0.45f && std::fabs(k.speed) > 0.55f * maxS)
+                ? 0.7f
                 : 0.f;
 }
 
