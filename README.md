@@ -15,10 +15,11 @@ for rendering and **SDL3** for windowing/input. Built to run on Linux
   found by baked wheel-zone position); scenery uses Kenney's 3D Nature
   Pack (trees, rocks, grass tufts, plants) — embedded at build time,
   sources + licenses in `assets/README.md`
-- **Rolling terrain**: the ground is a smooth sine-wave grid with clearly
-  visible hills around the track; it stays flat in the racing corridor
-  and scenery (bigger trees, rocks, lush trackside grass) is planted on
-  the terrain height
+- **Rolling terrain with elevation**: the ground is a smooth grid with
+  clearly visible hills; the racing corridor rides the road's own
+  elevation profile (climbs and crests up to ~3.6 m) on a plateau that
+  blends into full rolling hills, and scenery (bigger trees, rocks, lush
+  trackside grass) is planted on the terrain height
 - **Stylized "toon-lite" graphics** (no shadows, no raytracing):
   cel-shaded lighting with soft-edged bands, comic-book halftone dots in
   shadows, fresnel rim light on paint/chrome, distance fog, screen-space
@@ -87,6 +88,9 @@ SDL3 and `glslangValidator` works. Point CMake at them if needed.
 --auto              player kart is driven by the AI (for testing/demo)
 --seconds N         with --auto: exit after N simulated seconds
 --validate          enable Vulkan validation layers
+--dump-post         DEBUG: one-shot readback of the post-chain images
+                    (AO/depth/scene) to raw files for offline pixel
+                    analysis (--dump-dir DIR, default /tmp/opencode/dump)
 --width W --height H  window size (default 1280x720)
 ```
 
@@ -104,14 +108,16 @@ src/
     audio.*           SDL3 procedural audio synthesis
   game/
     track.*           circuit definition, spline, world mesh, pads/items
-    kart.*            kart state + arcade physics
+    kart.*            kart state + race bookkeeping
+    physics.hpp       force/impulse rigid-body core (header-only)
     ai.*              AI driver
     race.*            race state machine (countdown/laps/standings/results)
     game.*            top-level game loop, states, input, HUD drawing
 docs/
-  PLAN.md PROGRESS.md DECISIONS.md TODO.md README.md
+  PLAN.md PROGRESS.md DECISIONS.md TODO.md screenshot.png
 assets/               CC0 3D models (kart + nature pack) + source/license notes
-shaders/              scene / sky / hud (GLSL -> SPIR-V at build time)
+shaders/              scene / sky / hud + post chain: ssao, bright, blur,
+                      composite (GLSL -> SPIR-V at build time)
 tools/spv2h.cjs       SPIR-V -> C header generator
 tools/obj2h.cjs       OBJ(+MTL) -> embedded C header generator (models)
 ```
