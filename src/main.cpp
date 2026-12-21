@@ -6,6 +6,10 @@
 //   --auto         AI drives the player kart (smoke runs, screenshots)
 //   --seconds N    exit after N seconds of game time
 //   --validate     enable Vulkan validation layers
+//   --dump-post    DEBUG: one-shot readback of the post-chain images (AO/
+//                  depth/scene) to raw files ~2.5 s into the race, for
+//                  offline pixel analysis (--dump-dir DIR, default
+//                  /tmp/opencode/dump). Not part of the render path.
 //   --width/--height/--seed
 #include <SDL3/SDL.h>
 #include "game/game.hpp"
