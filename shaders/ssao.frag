@@ -2,7 +2,7 @@
 
 // Screen-space ambient occlusion (half res). Reconstructs world positions
 // from the depth buffer via the camera basis (no inverse matrix needed),
-// estimates normals from depth gradients, and samples a 16-point hemisphere
+// estimates normals from depth gradients, and samples a 32-point hemisphere
 // kernel rotated per pixel (position hash — stable, no temporal flicker).
 // Output: AO visibility (1 = unoccluded); the composite multiplies the scene
 // by it, so crevices and contact shadows darken.
@@ -94,7 +94,7 @@ void main() {
   float radius = pc.params.x, bias = pc.params.y;
   float zP = dot(P - ubo.cameraPos.xyz, ubo.camFwd.xyz); // view dist of centre
   float occ = 0.0;
-  const int K = 16;
+  const int K = 32;
   for (int i = 0; i < K; i++) {
     // Fibonacci hemisphere sample, linear radial distribution (kz >= 0).
     float fi = float(i) + 0.5;
@@ -114,9 +114,14 @@ void main() {
 
     float sz = linearDepth(texture(depthTex, suv).r); // depth at sample pixel
     float zS = dot(S - ubo.cameraPos.xyz, ubo.camFwd.xyz);
-    // Occluded: something in front of the sample (with bias) but within the
-    // AO range (no bleeding onto far geometry).
-    if (sz < zS - bias && zS - sz < radius) occ += 1.0;
+    // Occluded: something in front of the sample (with bias). The range
+    // check falls off smoothly past the radius (smoothstep) instead of a
+    // hard `zS - sz < radius` cutoff, which paints visible halo borders
+    // wherever occluders sit near the radius limit.
+    if (sz < zS - bias) {
+      float diff = zS - sz;
+      occ += smoothstep(0.0, 1.0, radius / max(diff, 1e-4));
+    }
   }
   float ao = 1.0 - occ / float(K);
   ao = mix(1.0, ao, pc.params.z); // strength
