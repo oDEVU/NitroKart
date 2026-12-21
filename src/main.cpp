@@ -35,9 +35,10 @@ int runSelftest(uint64_t seed) {
     return 1;
   }
 
-  // --- road elevation profile (v3): periodic (no jump at the start/finish
-  // seam), in range, and terrain hugs the road inside the corridor (2 cm
-  // below — no trench where hills meet the road, no z-fighting).
+  // --- road elevation profile (graphics v2): periodic (no jump at the
+  // start/finish seam), in range, and terrain hugs the road on the plateau
+  // (kCorridorDepth below — no trench where hills meet the road, no
+  // z-fighting, deeper than the road's chord sag).
   {
     float maxAbs = 0.f;
     for (float y : tr.roadY) maxAbs = std::max(maxAbs, std::fabs(y));
@@ -53,8 +54,8 @@ int runSelftest(uint64_t seed) {
     }
     Vec3 c0 = tr.pointAtS(0.f);
     float gh0 = tr.groundHeight(c0.x, c0.z);
-    float want = tr.roadHeightAtS(0.f) - 0.02f;
-    if (std::fabs(gh0 - want) > 0.05f) {
+    float want = tr.roadHeightAtS(0.f) - Track::kCorridorDepth;
+    if (std::fabs(gh0 - want) > 0.01f) {
       std::printf("[selftest] FAIL: terrain does not follow road at s=0 (%.3f vs %.3f)\n",
                   gh0, want);
       return 1;
@@ -88,6 +89,82 @@ int runSelftest(uint64_t seed) {
       return 1;
     }
     std::printf("[selftest] track curvature: min radius %.1f m OK\n", minR);
+  }
+
+  // --- terrain poke-through guard (v2 fix): the terrain mesh must never rise
+  // above the road surface inside the road+curb footprint. The old 12 m grid
+  // with the blend starting at halfWidth+2 let cells straddling the blend
+  // boundary interpolate hill heights (up to ~7 m above roadY) ACROSS the
+  // road footprint — grass poking through asphalt along the whole track.
+  // Rebuild the terrain grid exactly as Track::build does and compare the
+  // bilinear terrain height (what the GPU interpolates inside a quad) with
+  // the road surface height at road-sample latitudes — both at samples and
+  // chord midpoints, both sides, across road + curbs.
+  {
+    const float CELL = Track::kTerrainCell, MARGIN = Track::kTerrainMargin;
+    float minX = 1e30f, maxX = -1e30f, minZ = 1e30f, maxZ = -1e30f;
+    for (const auto& p : tr.centerline) {
+      minX = std::min(minX, p.x); maxX = std::max(maxX, p.x);
+      minZ = std::min(minZ, p.z); maxZ = std::max(maxZ, p.z);
+    }
+    float x0 = minX - MARGIN, z0 = minZ - MARGIN;
+    int nx = (int)std::ceil((maxX + MARGIN - x0) / CELL);
+    int nz = (int)std::ceil((maxZ + MARGIN - z0) / CELL);
+    std::vector<float> h((size_t)(nx + 1) * (nz + 1));
+    for (int iz = 0; iz <= nz; iz++)
+      for (int ix = 0; ix <= nx; ix++)
+        h[(size_t)iz * (nx + 1) + ix] = tr.groundHeight(x0 + ix * CELL, z0 + iz * CELL);
+    // Bilinear terrain height at an arbitrary world point.
+    auto terrainAt = [&](float x, float z) -> float {
+      float fx = std::clamp((x - x0) / CELL, 0.f, (float)nx - 1e-3f);
+      float fz = std::clamp((z - z0) / CELL, 0.f, (float)nz - 1e-3f);
+      int ix = (int)fx, iz = (int)fz;
+      float tx = fx - ix, tz = fz - iz;
+      size_t i00 = (size_t)iz * (nx + 1) + ix;
+      return h[i00] * (1 - tx) * (1 - tz) + h[i00 + 1] * tx * (1 - tz) +
+             h[i00 + nx + 1] * (1 - tx) * tz + h[i00 + nx + 2] * tx * tz;
+    };
+    // Road surface = chord of roadY (pointAtS/tangentAtS are chord-based,
+    // matching the road mesh). Latitudes cover road (0..7) + curbs (..7.7).
+    const float lats[] = {0.f, 3.5f, 7.0f, 7.7f};
+    float maxPoke = 0.f;
+    int worstI = -1, worstPass = -1;
+    float worstLat = 0, worstSgn = 0, worstTh = 0, worstRoadH = 0, worstX = 0, worstZ = 0;
+    int n = (int)tr.centerline.size();
+    for (int i = 0; i < n; i++) {
+      for (int pass = 0; pass < 2; pass++) {
+        float s = pass == 0 ? tr.cumLen[i]
+                            : (tr.cumLen[i] + tr.cumLen[i + 1]) * 0.5f;
+        Vec3 pt = tr.pointAtS(s);
+        Vec3 t = tr.tangentAtS(s);
+        Vec3 nrm{-t.z, 0.f, t.x};
+        float roadH = pass == 0 ? tr.roadY[i] : tr.roadHeightAtS(s);
+        for (float lat : lats)
+          for (float sgn : {1.f, -1.f}) {
+            float wx = pt.x + nrm.x * lat * sgn, wz = pt.z + nrm.z * lat * sgn;
+            float th = terrainAt(wx, wz);
+            if (th - roadH > maxPoke) {
+              maxPoke = th - roadH;
+              worstI = i; worstPass = pass; worstLat = lat; worstSgn = sgn;
+              worstTh = th; worstRoadH = roadH; worstX = wx; worstZ = wz;
+            }
+          }
+      }
+    }
+    if (worstI >= 0) {
+      int ni = tr.nearestIndex(Vec3{worstX, 0, worstZ});
+      std::printf("[selftest] poke argmax: sample %d pass %d lat %.1f sgn %+.0f "
+                  "terrain %.3f road %.3f | groundHeight %.3f roadY[ni=%d]=%.3f "
+                  "roadY[i]=%.3f roadY[i+1]=%.3f\n",
+                  worstI, worstPass, worstLat, worstSgn, worstTh, worstRoadH,
+                  tr.groundHeight(worstX, worstZ), ni, tr.roadY[ni],
+                  tr.roadY[worstI], tr.roadY[(worstI + 1) % n]);
+    }
+    if (maxPoke > 0.01f) {
+      std::printf("[selftest] FAIL: terrain pokes through road (%.3f m above)\n", maxPoke);
+      return 1;
+    }
+    std::printf("[selftest] terrain poke-through: max %.4f m (guard <= 0.01)\n", maxPoke);
   }
 
   // --- mesh sanity: every vertex finite and inside sane world bounds.

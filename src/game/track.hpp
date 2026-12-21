@@ -18,6 +18,23 @@ struct Track {
   float halfWidth = 7.0f;         // road half width
   uint32_t sampleCount = 512;
 
+  // Terrain tessellation parameters — shared by Track::build (mesh) and the
+  // selftest poke-through guard, so the guard measures the real grid.
+  static constexpr float kTerrainCell = 6.0f;    // grid cell size (m)
+  static constexpr float kTerrainMargin = 300.0f; // terrain spread past track bbox
+  // Flat road-plateau half-width beyond the centerline: groundHeight follows
+  // roadY (kCorridorDepth below) out to halfWidth + kPlateauExtra, then
+  // smoothsteps to the rolling hills over kBlendWidth. kPlateauExtra must be
+  // >= kTerrainCell * sqrt(2) so no grid cell straddles the blend boundary
+  // while also covering the road+curb footprint — that straddle is what let
+  // hill height bleed onto the road ("terrain clips through the track").
+  static constexpr float kPlateauExtra = 8.0f;
+  static constexpr float kBlendWidth = 16.0f;
+  // Corridor depth: terrain sits this far below the road surface on the
+  // plateau — deeper than the road mesh's max chord sag (~3.4 cm at the
+  // tightest corner), so terrain can never poke through road quads.
+  static constexpr float kCorridorDepth = 0.05f;
+
   struct BoostPad { float s0, s1; };
   struct ItemBox {
     Vec3 pos;
@@ -44,10 +61,11 @@ struct Track {
   // Lateral distance from the centerline at index i.
   float lateralDistance(const Vec3& pos, int i) const;
 
-  // Terrain height at (x, z): follows the road elevation inside the track
-  // corridor (2 cm below the road surface — no trench, no z-fighting) and
-  // blends out to free rolling hills. Used to plant scenery and to
-  // tessellate the ground mesh.
+  // Terrain height at (x, z): follows the road elevation on the flat plateau
+  // (kCorridorDepth below the road surface — no trench, no z-fighting, and
+  // deeper than the road's chord sag so terrain never pokes through) and
+  // smoothsteps out to free rolling hills past halfWidth + kPlateauExtra.
+  // Used to plant scenery and to tessellate the ground mesh.
   float groundHeight(float x, float z) const;
   // Road elevation at arc length s (lerp of the roadY profile; wraps).
   float roadHeightAtS(float s) const;

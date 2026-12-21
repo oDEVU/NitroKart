@@ -155,15 +155,18 @@ Track Track::build(const std::vector<Vec3>& controlPoints, uint64_t seed) {
   // --- ground: rolling terrain ---
   // v1 was one flat grass quad. The content pass added gentle sine-wave
   // hills; the v2 completion pass makes them clearly visible AND makes the
-  // ground follow the road: inside the corridor the terrain sits 2 cm below
-  // roadY (no trench, no z-fighting), blending to the full rolling hills
-  // ~18 m past halfWidth+2 — so the road visibly rides up and over the
-  // landscape instead of cutting through it. The terrain extends well past
-  // the track (MARGIN) so hills read in the distance. Smooth normals from
-  // central differences; the outer edge blends into the horizon colour via
-  // distance fog.
+  // ground follow the road: on the flat plateau (out to halfWidth +
+  // kPlateauExtra) the terrain sits kCorridorDepth below roadY (no trench,
+  // no z-fighting, deeper than the road's chord sag), smoothstepping to the
+  // full rolling hills over kBlendWidth past the plateau — so the road
+  // visibly rides up and over the landscape instead of cutting through it,
+  // and the terrain mesh can never poke through the road (see the selftest
+  // poke-through guard; the old 12 m grid + halfWidth+2 blend start let hill
+  // height bleed across the road footprint). Smooth normals from central
+  // differences; the outer edge blends into the horizon colour via distance
+  // fog.
   {
-    const float MARGIN = 300.0f, CELL = 12.0f, EPS = 1.0f;
+    const float MARGIN = kTerrainMargin, CELL = kTerrainCell, EPS = 1.0f;
     float x0 = minX - MARGIN, z0 = minZ - MARGIN;
     int nx = (int)std::ceil((maxX + MARGIN - x0) / CELL);
     int nz = (int)std::ceil((maxZ + MARGIN - z0) / CELL);
@@ -400,21 +403,59 @@ float Track::lateralDistance(const Vec3& pos, int i) const {
   return std::sqrt(dx * dx + dz * dz);
 }
 
+// Continuous arc-length projection of (x, z) onto the centerline polyline:
+// refine the nearest sample onto the two adjacent chords (closest point on
+// the polyline). groundHeight needs this so the terrain plateau follows the
+// road's OWN chord function — with sample-quantized roadY, terrain mesh
+// vertices step between segments (up to ~0.28 m here) and the bilinear
+// across a cell can land ABOVE the road chord: "terrain clips through the
+// track".
+static float projectSRefined(const Track& tr, float x, float z, int i) {
+  int n = (int)tr.centerline.size();
+  auto chordS = [&](int k, float& sOut) -> float {
+    int k2 = (k + 1) % n;
+    Vec3 a = tr.centerline[k], b = tr.centerline[k2];
+    float dx = b.x - a.x, dz = b.z - a.z;
+    float len2 = dx * dx + dz * dz;
+    float t = len2 > 1e-9f ? ((x - a.x) * dx + (z - a.z) * dz) / len2 : 0.f;
+    t = std::clamp(t, 0.f, 1.f);
+    float px = a.x + dx * t, pz = a.z + dz * t;
+    float d2 = (x - px) * (x - px) + (z - pz) * (z - pz);
+    sOut = tr.cumLen[k] + t * (tr.cumLen[k + 1] - tr.cumLen[k]);
+    return d2;
+  };
+  float sA, sB;
+  float dA = chordS((i + n - 1) % n, sA); // chord (i-1, i)
+  float dB = chordS(i, sB);               // chord (i, i+1)
+  return dA <= dB ? sA : sB;
+}
+
 float Track::groundHeight(float x, float z) const {
-  // Terrain follows the ROAD elevation inside the corridor (2 cm below the
-  // road surface — no trench where hills meet the road, no z-fighting) and
-  // blends out over 18 m to free rolling hills: three sine waves
-  // (wavelengths ~155-300 m, combined amplitude <= ~3.5 m) so hills stay
-  // clearly visible around the track. Flat-to-road within halfWidth+2 m of
-  // the centerline, full hills by halfWidth+20 m.
+  // Terrain follows the ROAD elevation on the flat plateau (kCorridorDepth
+  // below the road surface — no trench where hills meet the road, no
+  // z-fighting, and deeper than the road mesh's max chord sag so terrain
+  // can never poke through road quads) and blends out over kBlendWidth to
+  // free rolling hills: three sine waves (wavelengths ~155-300 m, combined
+  // amplitude <= ~3.5 m) so hills stay clearly visible around the track.
+  //
+  // The plateau extends to halfWidth + kPlateauExtra (kPlateauExtra >=
+  // kTerrainCell * sqrt(2)): with the old halfWidth+2 start and a 12 m grid,
+  // cells straddling the blend boundary interpolated between roadY and hill
+  // heights (up to ~7 m apart) ACROSS the road footprint — grass poking
+  // through asphalt along the whole track. The plateau now guarantees no
+  // cell covering the road+curb footprint has an out-of-plateau vertex.
   int idx = nearestIndex(Vec3{x, 0, z});
+  float s = projectSRefined(*this, x, z, idx); // continuous along the polyline
   float dt = lateralDistance(Vec3{x, 0, z}, idx);
-  float t = std::clamp((dt - (halfWidth + 2.0f)) / 18.0f, 0.0f, 1.0f);
+  float t = std::clamp((dt - (halfWidth + kPlateauExtra)) / kBlendWidth, 0.0f, 1.0f);
   float fade = t * t * (3.0f - 2.0f * t); // smoothstep
   float hills = 1.90f * std::sin(x * 0.034f + 1.3f) * std::cos(z * 0.028f) +
                 1.10f * std::sin((x + z) * 0.021f + 0.8f) +
                 0.55f * std::cos(x * 0.040f - z * 0.031f);
-  float road = roadY[(size_t)idx] - 0.02f;
+  // The plateau height IS the road surface's chord function (roadHeightAtS
+  // lerps roadY between samples — the same linear interpolation the road
+  // mesh uses), kCorridorDepth below it.
+  float road = roadHeightAtS(s) - kCorridorDepth;
   return road + (hills - road) * fade;
 }
 
