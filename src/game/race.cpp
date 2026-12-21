@@ -26,14 +26,15 @@ void Race::reset() {
   // Grid: all karts at s=0, spread laterally across the road.
   const float lats[4] = {-4.5f, -1.5f, 1.5f, 4.5f};
   const char* names[4] = {"YOU", "COMET", "BLITZ", "VOLT"};
-  // v2 palette: softer, less saturated than the v1 primaries (the composite
-  // pass adds a touch of saturation back, so these stay readable without
-  // shouting).
+  // v2 palette ("vivid cartoon sunny"): saturated, bright, toy-like — the
+  // kart-racer house style (Mario Kart / Crash references: vivid palette,
+  // strong sunny daylight, NOT desaturated). The composite adds a small
+  // saturation lift on top.
   const Vec4 cols[4] = {
-      {0.74f, 0.26f, 0.22f, 1.f}, // player: soft crimson
-      {0.24f, 0.44f, 0.80f, 1.f}, // COMET: soft blue
-      {0.26f, 0.64f, 0.36f, 1.f}, // BLITZ: soft green
-      {0.86f, 0.70f, 0.28f, 1.f}, // VOLT: soft amber
+      {0.85f, 0.22f, 0.18f, 1.f}, // player: vivid crimson
+      {0.20f, 0.46f, 0.92f, 1.f}, // COMET: vivid blue
+      {0.22f, 0.72f, 0.34f, 1.f}, // BLITZ: vivid green
+      {0.95f, 0.72f, 0.22f, 1.f}, // VOLT: vivid amber
   };
   const float skills[4] = {1.00f, 0.90f, 0.84f, 0.78f};
 

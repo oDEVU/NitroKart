@@ -157,8 +157,8 @@ Track Track::build(const std::vector<Vec3>& controlPoints, uint64_t seed) {
     float x0 = minX - MARGIN, z0 = minZ - MARGIN;
     int nx = (int)std::ceil((maxX + MARGIN - x0) / CELL);
     int nz = (int)std::ceil((maxZ + MARGIN - z0) / CELL);
-    // v2 palette: softer, brighter grass than the v1 dark green
-    const Vec4 grass{0.26f, 0.50f, 0.27f, 1};
+    // v2 palette ("vivid cartoon sunny"): vivid meadow green
+    const Vec4 grass{0.30f, 0.62f, 0.28f, 1};
     auto gh = [&](float x, float z) { return tr.groundHeight(x, z); };
     auto nAt = [&](float x, float z) {
       float dhdx = (gh(x + EPS, z) - gh(x - EPS, z)) / (2 * EPS);
@@ -188,11 +188,11 @@ Track Track::build(const std::vector<Vec3>& controlPoints, uint64_t seed) {
   }
 
   // --- road ---
-  // v2 palette: softer asphalt/curbs (composite adds saturation back)
-  const Vec4 asphalt{0.17f, 0.17f, 0.21f, 1};
-  const Vec4 asphaltAlt{0.21f, 0.21f, 0.25f, 1};
-  const Vec4 curbRed{0.66f, 0.24f, 0.20f, 1};
-  const Vec4 curbWhite{0.86f, 0.86f, 0.88f, 1};
+  // v2 palette ("vivid cartoon sunny"): warm dark asphalt, vivid curbs
+  const Vec4 asphalt{0.19f, 0.19f, 0.23f, 1};
+  const Vec4 asphaltAlt{0.23f, 0.23f, 0.27f, 1};
+  const Vec4 curbRed{0.82f, 0.24f, 0.20f, 1};
+  const Vec4 curbWhite{0.92f, 0.92f, 0.94f, 1};
   const float curbW = 0.7f;
   for (uint32_t i = 0; i < tr.sampleCount; i++) {
     uint32_t j = (i + 1) % tr.sampleCount;
@@ -214,7 +214,7 @@ Track Track::build(const std::vector<Vec3>& controlPoints, uint64_t seed) {
   }
 
   // --- boost pads (bright strips on the road) ---
-  const Vec4 padCol{0.95f, 0.72f, 0.18f, 1};
+  const Vec4 padCol{0.97f, 0.75f, 0.20f, 1}; // vivid amber boost pads
   for (const auto& pad : tr.boostPads) {
     for (uint32_t i = 0; i < tr.sampleCount; i++) {
       // segment [cumLen[i], cumLen[i+1]] must overlap [pad.s0, pad.s1]
@@ -581,7 +581,7 @@ std::vector<Vertex> Track::buildKartMesh(Vec4 color) {
 std::vector<Vertex> Track::buildItemBoxMesh() {
   MeshBuilder mb;
   // glowing cyan cube (centered at origin; model matrix places it)
-  mb.addBox(Vec3{0, 0, 0}, Vec3{0.42f, 0.42f, 0.42f}, Vec4{0.25f, 0.78f, 0.88f, 1});
+  mb.addBox(Vec3{0, 0, 0}, Vec3{0.42f, 0.42f, 0.42f}, Vec4{0.22f, 0.82f, 0.92f, 1});
   // white core stripe
   mb.addBox(Vec3{0, 0, 0}, Vec3{0.44f, 0.12f, 0.12f}, Vec4{0.95f, 0.95f, 0.98f, 1});
   return mb.verts;

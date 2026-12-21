@@ -31,7 +31,7 @@ void main() {
                     + ubo.camRight.xyz * ndc.x * ubo.timePad.z
                     + ubo.camUp.xyz    * ndc.y * ubo.timePad.y);
 
-  vec3 zenith  = vec3(0.30, 0.52, 0.86); // v2: softer sky blue
+  vec3 zenith  = vec3(0.32, 0.54, 0.90); // v2: vivid sunny sky blue
   vec3 horizon = ubo.fog.xyz;
   vec3 col = mix(horizon, zenith, smoothstep(-0.08, 0.45, rd.y));
 

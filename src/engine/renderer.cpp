@@ -583,7 +583,7 @@ void Renderer::runPost(const std::vector<HudVertex>& hudVerts) {
   vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, post2Layout_, 0, 1,
                           &compSet, 0, nullptr);
   struct CompPush { Vec4 params; Vec4 screenRes; } cp{
-      Vec4{0.55f, 1.12f, 0.f, 0.f}, // bloom strength, saturation
+      Vec4{0.55f, 1.15f, 0.f, 0.f}, // bloom strength, saturation (vivid lift)
       Vec4{float(full.width), float(full.height), 0.f, 0.f}};
   vkCmdPushConstants(cb, post2Layout_, VK_SHADER_STAGE_FRAGMENT_BIT, 0,
                      sizeof(cp), &cp);
