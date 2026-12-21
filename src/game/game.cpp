@@ -21,8 +21,14 @@ std::string fmtTime(float t) {
   return buf;
 }
 
-constexpr float kFovY = 1.0471976f; // 60 degrees
-constexpr float kTanHalfFov = 0.5773503f; // tan(30 deg)
+// Chase camera + projection tuned for speed feel (v3 playtest): the camera
+// sits closer to the kart and the FOV opens up with speed — a wider lens
+// at velocity reads as acceleration. Dynamic FOV is smoothed exponentially
+// so it never pops; tan(fov/2) is recomputed per frame because the SSAO
+// depth linearisation (ubo.timePad.y/z) must match the projection.
+constexpr float kFovBase = 1.1864734f;   // 68 degrees
+constexpr float kFovGain = 0.2792527f;   // +16 degrees at top speed
+constexpr float kFovSmoothRate = 3.0f;   // 1/s exponential smoothing
 
 } // namespace
 
@@ -60,6 +66,7 @@ bool Game::init(SDL_Window* window, uint32_t w, uint32_t h,
     bMinZ_ = std::min(bMinZ_, p.z); bMaxZ_ = std::max(bMaxZ_, p.z);
   }
 
+  fovSmooth_ = kFovBase;
   state_ = kMenu;
   return true;
 }
@@ -207,8 +214,9 @@ void Game::startRace() {
   // Snap the camera behind the player kart to avoid a swoop from the menu.
   const Kart& p = race_.karts[race_.playerIdx];
   Vec3 f = p.forward();
-  camPos_ = p.pos - f * 9.5f + Vec3{0, 4.6f, 0};
-  camTarget_ = p.pos + f * 7.f + Vec3{0, 1.4f, 0};
+  camPos_ = p.pos - f * 7.2f + Vec3{0, 3.3f, 0};
+  camTarget_ = p.pos + f * 8.f + Vec3{0, 1.2f, 0};
+  fovSmooth_ = kFovBase;
 }
 
 // --------------------------------------------------------------------------
@@ -224,13 +232,21 @@ void Game::updateCamera(float dt) {
     desired = center + Vec3{std::cos(a) * radius, 55.f, std::sin(a) * radius};
     camTarget_ = center;
   } else {
+    // Chase cam sits closer to the kart than the old 9.5 m / 4.6 m perch
+    // (v3 playtest: "increase speed feel by moving camera closer").
     const Kart& p = race_.karts[race_.playerIdx];
     Vec3 f = p.forward();
-    desired = p.pos - f * 9.5f + Vec3{0, 4.6f, 0};
-    camTarget_ = p.pos + f * 7.f + Vec3{0, 1.4f, 0};
+    desired = p.pos - f * 7.2f + Vec3{0, 3.3f, 0};
+    camTarget_ = p.pos + f * 8.f + Vec3{0, 1.2f, 0};
   }
   float t = 1.f - std::exp(-dt * 5.f);
   camPos_ = camPos_ + (desired - camPos_) * t;
+
+  // Dynamic FOV: opens up with the player's speed (speed feel). Smoothed
+  // exponentially so it never pops; the menu rests at the base angle.
+  float pSpeed = state_ == kMenu ? 0.f : race_.karts[race_.playerIdx].speed;
+  float fovTarget = kFovBase + kFovGain * std::clamp(std::fabs(pSpeed) / 41.67f, 0.f, 1.f);
+  fovSmooth_ += (fovTarget - fovSmooth_) * (1.f - std::exp(-dt * kFovSmoothRate));
 
   camFwd_ = (camTarget_ - camPos_).normalized();
   camRight_ = camFwd_.cross(Vec3{0, 1, 0}).normalized();
@@ -245,7 +261,8 @@ void Game::renderScene() {
   buildHud(); // build HUD quads (CPU) so they can be drawn inside the pass
   SceneUBO ubo{};
   float aspect = height_ > 0 ? float(width_) / float(height_) : 1.f;
-  ubo.viewProj = Mat4::perspective(kFovY, aspect, 0.5f, 900.f) *
+  float fov = fovSmooth_;
+  ubo.viewProj = Mat4::perspective(fov, aspect, 0.5f, 900.f) *
                 Mat4::lookAt(camPos_, camTarget_, Vec3{0, 1, 0});
   ubo.lightDir = Vec4{0.497f, 0.795f, 0.348f, 0};
   ubo.cameraPos = Vec4{camPos_.x, camPos_.y, camPos_.z, 0};
@@ -255,7 +272,9 @@ void Game::renderScene() {
   ubo.camFwd = Vec4{camFwd_.x, camFwd_.y, camFwd_.z, 0};
   ubo.camRight = Vec4{camRight_.x, camRight_.y, camRight_.z, 0};
   ubo.camUp = Vec4{camUp_.x, camUp_.y, camUp_.z, 0};
-  ubo.timePad = Vec4{totalTime_, kTanHalfFov, kTanHalfFov * aspect, 0};
+  // tan(fov/2) tracks the dynamic FOV (SSAO depth linearisation).
+  float tanHalf = std::tan(fov * 0.5f);
+  ubo.timePad = Vec4{totalTime_, tanHalf, tanHalf * aspect, 0};
   // x/y = resolution (composite vignette), z/w = near/far (SSAO depth
   // linearisation — must match the projection above).
   ubo.screen = Vec4{float(width_), float(height_), 0.5f, 900.f};

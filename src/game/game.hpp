@@ -64,6 +64,7 @@ private:
 
   Vec3 camPos_{0, 6, -30};
   Vec3 camTarget_{0, 0, 0};
+  float fovSmooth_ = 0.f; // dynamic chase-cam FOV (rad), smoothed
   Vec3 camFwd_{1, 0, 0}, camRight_{0, 0, 1}, camUp_{0, 1, 0};
 
   std::array<bool, 512> prevKeys_{};
