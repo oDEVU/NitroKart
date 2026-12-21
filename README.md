@@ -8,8 +8,10 @@ for rendering and **SDL3** for windowing/input. Built to run on Linux
 
 ## Features
 
-- Full 3D rendered track (procedurally generated circuit with curbs,
-  boost pads, item boxes and a start/finish banner)
+- **Four circuits** selectable on the title screen (Sunny Circuit,
+  Sunny Speedway, Grand Prix, Tech Loop — 1.0–1.4 km each, every
+  layout geometry-guarded by the selftest): procedurally generated
+  with curbs, boost pads, item boxes and a start/finish banner
 - **Real 3D models** (CC0): the four karts use the "Racing Kart" model
   (paint colour from the material mapping, dark tires + steel hub caps
   found by baked wheel-zone position); scenery uses Kenney's 3D Nature
@@ -33,15 +35,26 @@ for rendering and **SDL3** for windowing/input. Built to run on Linux
   from reduced grip + centrifugal inertia (charges a staged mini-turbo),
   impulse-based kart collisions (momentum-conserving bumps), off-road
   slowdown, respawn
-- 3 AI opponents that follow the racing line with skill-based rubber banding
-- 3-lap races with countdown, lap/position HUD, race timer, standings and
-  a results screen
-- Chase camera + orbiting title-screen camera
+- **Four kart classes** (Sprint / Speedster / Launcher / Handler — mild
+  stat tradeoffs: top speed vs launch vs braking vs cornering agility);
+  the player picks one, the rivals take the other three, so the field
+  always spans all four
+- **Role-based AI rivals** (INSPIRATION.md): an aggressive blocker that
+  commits into corners, a steady pacing kart, and an erratic one with
+  seeded, bounded mistakes — plus simple proximity avoidance — on top
+  of NFS-style rubber banding (±30%, both directions, scaling speed and
+  acceleration) that keeps the pack close
+- 3 / 5 / 7 lap races (menu-selectable) with countdown, lap/position
+  HUD, race timer, standings and a results screen
+- Chase camera + orbiting title-screen camera; speed-feel camera (the
+  chase perch sits close and the FOV opens up with speed)
 - Gradient sky with sun glow, distance fog, fake shadows
 - HUD: speedometer, lap counter, position, timer, drift-charge meter,
   minimap, message popups
 - Item boxes with random items (boost / mega boost / boo)
-- Procedurally synthesized audio (engine hum, beeps, boost whoosh, fanfare)
+- Procedurally synthesized audio: speed-tracking engine hum, countdown
+  beeps, pickup/lap tones, boost whoosh, finish fanfare, collision
+  bumps and a continuous drift screech (all synthesized, no assets)
 - Headless self-test mode (`--selftest`) that simulates full races and
   validates the game logic without a GPU
 
@@ -76,6 +89,8 @@ SDL3 and `glslangValidator` works. Point CMake at them if needed.
 | `S` / `↓` | Brake / reverse |
 | `A` `D` / `←` `→` | Steer |
 | `Shift` + steer at speed | Drift: slide outward, charge mini-turbo, release for boost |
+| Menu `↑` `↓` | Select row (course / kart / laps) |
+| Menu `←` `→` | Cycle the selected value |
 | `Enter` | Start race / restart / menu |
 | `Esc` | Pause (in pause: resume / restart / quit) |
 | `R` | Restart race |
@@ -85,9 +100,13 @@ SDL3 and `glslangValidator` works. Point CMake at them if needed.
 
 ```
 --selftest          run headless logic simulation (no GPU needed) and exit
+                    (validates EVERY layout: geometry guards + full races)
 --auto              player kart is driven by the AI (for testing/demo)
---seconds N         with --auto: exit after N simulated seconds
+--seconds N         exit after N seconds of game time
 --validate          enable Vulkan validation layers
+--layout N          start on circuit N (0-3; same as the title-screen
+                    picker — useful for screenshots/testing)
+--seed N            world/scenery seed (default 4660)
 --dump-post         DEBUG: one-shot readback of the post-chain images
                     (AO/depth/scene) to raw files for offline pixel
                     analysis (--dump-dir DIR, default /tmp/opencode/dump)

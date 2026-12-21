@@ -257,3 +257,124 @@ Design decisions and rationale (append-only).
     selftest now measures poke-through directly (bilinear terrain vs
     road chord at footprint latitudes): 0.071 m -> 0.0000 m, guard
     <= 1 cm.
+
+## 2026-12-21 — v3 finishing pass: playtest-3 fixes + completion (B1–B6)
+
+Playtest-3 (user replay of the v2 completion build) + the autonomous
+finishing pass on branch `v3`. Design targets the user supplied while
+playtesting are captured in `docs/INSPIRATION.md` (NFS rubber-banding,
+role-based AI lines with mistakes, HUD hierarchy/eye-travel/tabular
+numerals, menu pacing) and drive B2/B3 below.
+
+29. **Steer scrub makes braking matter** (playtest-3: "I never need to
+    brake"). Tire scrub 20 -> 22 m/s², ramping to full by 16 m/s (was
+    25 m/s): at ordinary corner speeds (15–25 m/s) flat-out steering now
+    bleeds speed (engine accel 16 < scrub), so brake-or-drift into turns
+    is forced. Drift keeps 45% of the scrub — drift stays the fast
+    cornering tool. Collision quality in the same fix: restitution
+    0.35 -> 0.9, tangential friction 0.25 -> 0.05 — karts rebound off
+    each other keeping ~90% of speed instead of collapsing it (playtest:
+    "racing games are about speed not slowing down").
+30. **Unbounded memory growth was the render path, not audio** (measured,
+    not guessed): `/proc/<pid>/smaps_rollup` over 300 s soaks showed
+    ~1.5 MB/s RSS growth with fps decay in the tail; A/B bisect (audio
+    off / MALLOC_ARENA_MAX=2 / rendering off) isolated it to
+    `beginFrame` doing `vkResetCommandPool + vkAllocateCommandBuffers`
+    every frame. Fix: pre-allocate each frame-in-flight command buffer
+    once at pool creation; `beginFrame` resets in place
+    (`vkResetCommandBuffer`). After: RSS flat, menu fps 55 -> 74.6.
+    Audio in the same audit: the feed thread slept a fixed 20 ms (~51 k
+    samples/s) against a 44.1 k/s drain — the surplus piled up in the
+    SDL stream buffer forever; now paced to exactly `kChunk/kRate`.
+31. **Speed feel = closer camera + dynamic FOV** (playtest-3 request,
+    verbatim: "moving camera closer to kart but increasing fov"). Chase
+    perch 9.5/4.6 -> 7.2/3.3 m; FOV 68° base + 16° at top speed,
+    exponentially smoothed (3/s) so it never pops. The projection's
+    tan(fov/2) is recomputed per frame because the SSAO depth
+    linearisation (ubo.timePad.y/z) must match the projection — a
+    dynamic FOV silently breaks fixed-FOV depth math otherwise.
+32. **Rubber band: ±30%, saturating at 120 m, scaling speed AND accel**
+    (playtest-3: "rubber banding not working — AI too slow, I win with
+    almost no pressure"; INSPIRATION §1 = user's NFS Black Box
+    research). Root causes: AI top speed was 36.7–40 m/s vs player
+    41.67, and the old ±20%/220 m band was invisible inside one lap.
+    Now the band reacts within ~120 m of gap, scales BOTH top speed and
+    acceleration (classic NFS catch-up), and works in both directions
+    (trailing karts claw back, leading karts ease off). Base skills
+    0.98/0.96/0.94 so AI sit at 94–98% of player pace and the band
+    closes the rest. Selftest guard (7) pins BOTH directions
+    (skill >1.25 when 200 m behind, <0.75 when ahead) — the band must
+    never be one-way. Result: pack finishes within 0.6 s of each other.
+33. **AO: high-quality SPATIAL SSAO, temporal reprojection rejected**
+    (user: "AO looks correct, leave as is"). The temporal blend
+    (A6 experiment) ghosted on moving karts and barely showed AO when
+    static; research (jpg "Temporal Reprojection and SAO"; GDC12 Bavoil
+    "Stable SSAO in BF3") confirmed proper temporal AO needs
+    motion-bits / dangerous-sample handling to avoid ghosting —
+    overkill for a stylized kart racer. Reverted the temporal
+    experiment; shipped spatial SSAO tuned up instead: 32-sample
+    hemisphere kernel (speckle 0.069 -> 0.037), smoothstep range-check
+    (kills halo borders), composite gamma 1.6 (standard SSAO "power"
+    knob; crevice darkening 1.22% -> 8.92%, open surfaces stay bright).
+    32 samples are free at half-res (74.5 fps unchanged).
+34. **B1 layouts are generated, not hand-drafted.** Hand-drawn control
+    points failed the 12 m curvature guard at the loop closing —
+    Catmull-Rom overshoots when the closing segment doesn't meet the
+    start's tangent smoothly. Generated instead as Fourier-perturbed
+    ellipses with evenly spaced control points (smooth closing by
+    construction), rounded to 0.1 m: SUNNY CIRCUIT (1257 m, minR 21.9),
+    SUNNY SPEEDWAY (oval, 1007 m, minR 19.9), GRAND PRIX (1420 m,
+    minR 44.6), TECH LOOP (1302 m, minR 22.8). All four pass every
+    geometry guard and race 4/4 (70–98 s — lap pace scales with length).
+    The selftest now validates EVERY layout (geometry + full race sim),
+    so future layout edits are caught at test time.
+35. **B4 kart classes: mild stat tradeoffs, not a stat matrix.** Four
+    archetypes (SPRINT balanced / SPEEDSTER top-speed-slow-launch /
+    LAUNCHER quick-off-the-line / HANDLER agile-in-corners), each
+    within ~±15% of the balanced baseline — a felt tradeoff, not a
+    broken kart; nothing can run away at speed or break the physics
+    invariants. The player picks one on the title screen; the three AI
+    rivals take the OTHER three, so the field always spans all four
+    with distinct vivid paints (the v2 palette lives in the table).
+    Class 0 (SPRINT) equals the Kart defaults, so headless selftest
+    physics scenarios stay byte-identical. AI pace stays
+    controller-managed (rubber band); the class only sets the chassis.
+36. **B5 laps are runtime (3/5/7), karts stay constexpr.** `Race::laps`
+    is a menu-selectable field; `kKarts` stays `constexpr` because
+    array sizes (karts[4], kartMesh_[4]) need it at compile time. The
+    selftest simulates 3-lap races on every layout; the finishability
+    guard (400 s budget) scales with lap count by construction.
+37. **B2 menu: three scannable rows, not a settings maze** (INSPIRATION
+    §3.3: "scannable mode cards … input-first navigation"). COURSE /
+    KART / LAPS rows; up/down selects, left/right cycles (wrapping);
+    the selected row is highlighted gold with a "< >" hint and a punchy
+    blurb line (circuit length / class description). Enter races from
+    anywhere. A course change rebuilds track + world mesh + camera
+    bounds on the spot (menu-only — the track is fixed once racing
+    starts).
+38. **B3 audio: continuous screech, player-only bumps, and two latent
+    bugs fixed.** Drift screech is a CONTINUOUS layer (intensity from
+    player drift slip), not a one-shot: drifts last seconds and a burst
+    would cut off mid-slide. Collision bump fires only for significant
+    PLAYER-involved contacts (touching + approaching > 5 m/s) —
+    AI-vs-AI bumps stay silent (visible rebound; spam otherwise).
+    Two bugs found in the audio inventory: `setEngine` was never
+    called (engine hum sat at idle for all of v2/v3 — now wired per
+    frame, normalized to the player's OWN class top speed), and the
+    boost whoosh decayed 0.965/SAMPLE (~3 ms = an inaudible click;
+    now 0.9995/sample ≈ 0.2 s audible tail). The event latch also
+    dropped any tone queued during a whoosh — layers are now
+    independent.
+39. **B3 AI: roles shape the LINE, never the skill.** COMET=AGGRESSIVE
+    (brakes late, commits hard, seeded brake-miss windows),
+    BLITZ=STEADY (tidy baseline), VOLT=ERRATIC (seeded wobble
+    spikes — over-committing the line then recovering). Mistakes are
+    seeded, bounded and transient (ERRATIC: ≤3.2 m line spike over
+    1.2 s on a 4–9 s cycle; AGGRESSIVE: ≤0.9 s brake misses on a 7–14 s
+    cycle) — tire scrub and the steer controller still recover the kart,
+    and the selftest races the ROLE set on all four layouts so the
+    invariants cover mistake behavior. Simple avoidance biases the
+    lookahead target ±3 m away from a nearby kart in track frame
+    (INSPIRATION §2: "bias the target away … rather than reading
+    physics"). Crucially, roles/mistakes never touch `k.skill` — the
+    rubber-band contract (guard 7) is untouched.

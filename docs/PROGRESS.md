@@ -427,3 +427,77 @@ Evidence per fix: nix build green; --selftest PASS with the new guards
 20 s soak clean; --dump-post AO/scene healthy. Commits: 21021b3 (SSAO),
 a64c4af (terrain), 58b220a (physics). The --dump-post readback stays in
 the tree as a debug aid (flag-gated, one-shot, not in the render path).
+
+## 2026-12-21 — v3 playtest-3 fixes (branch `v3`, A-series)
+
+User replayed the v2 completion build and sent a fix list; INSPIRATION.md
+(user's NFS/UI research notes) landed as design targets for the AI/UI
+passes. Five fixes, each measured:
+
+- **Unbounded memory growth + audio pacing** (`d25edb7`): 300 s soaks via
+  `/proc/<pid>/smaps_rollup` showed ~1.5 MB/s RSS growth with fps decay;
+  A/B bisect isolated it to per-frame `vkResetCommandPool +
+  vkAllocateCommandBuffers` in `beginFrame`. Command buffers now
+  pre-allocated per frame-in-flight (reset in place). RSS flat after;
+  menu fps 55 -> 74.6. Audio feed re-paced to exactly the sample rate
+  (fixed 20 ms sleep was piling surplus into the SDL stream buffer).
+- **Playtest-3 gameplay** (`2816411`): tire steer scrub (20 m/s² full at
+  top speed) so braking/drift matters ("I never need to brake");
+  collision restitution 0.35 -> 0.9 + friction 0.25 -> 0.05 (karts
+  rebound keeping ~90% of speed); AI band ±10% -> ±20% + earlier/harder
+  braking; base skills 0.90/0.84/0.78 -> 0.96/0.92/0.88 ("AI cars are
+  slow").
+- **Speed-feel camera** (`8b00cc5`): chase perch 9.5/4.6 -> 7.2/3.3 m;
+  dynamic FOV 68° + 16° at top speed, smoothed 3/s; tan(fov/2)
+  recomputed per frame so SSAO depth linearisation keeps matching.
+- **NFS rubber band + perceptible scrub** (`53b9b81`, INSPIRATION §1):
+  band ±30% saturating at 120 m, scaling speed AND accel, both
+  directions; scrub ramp full by 16 m/s (was 25 — digital steer at
+  15–25 m/s made the old scrub negligible); skills 0.98/0.96/0.94.
+  Selftest guard (7) pins both directions. Race 94.1 -> 86.7 s, pack
+  finishes within 0.6 s (pressure).
+- **Proper spatial AO** (`678be98`): temporal blend reverted (research:
+  proper temporal AO needs motion bits — ghosting on moving karts);
+  32-sample kernel (speckle 0.069 -> 0.037), smoothstep range-check,
+  composite gamma 1.6 (crevice darkening 1.22% -> 8.92%). User:
+  "AO looks correct, leave as is."
+
+Evidence per commit: nix build green; --selftest PASS (guard 7 added);
+--validate --auto zero errors (~74 fps); 300 s soak RSS flat post-fix;
+--dump-post AO stats.
+
+## 2026-12-21 — v3 completion pass (B1–B5)
+
+- **B1 four track layouts + course picker** (`8024b39`): generated as
+  Fourier-perturbed ellipses (hand-drafted loops failed the 12 m
+  curvature guard at the loop closing — Catmull-Rom overshoot; generated
+  loops close smoothly by construction), rounded to 0.1 m. SUNNY
+  CIRCUIT 1257 m / SPEEDWAY 1007 m / GRAND PRIX 1420 m / TECH LOOP
+  1302 m; min radii 21.9/19.9/44.6/22.8 m. Title-screen picker
+  (left/right cycles, track+mesh+bounds rebuild live); `--layout N`.
+  Selftest restructured: geometry guards + full race sim on EVERY
+  layout — all four build, pass, and race 4/4 (70.0–98.4 s). Validate
+  0 errors, 74.3 fps with the bigger meshes (242 k verts max).
+- **B4 kart classes + B5 laps + B2 menu picker** (`a13da13`): four
+  archetypes (SPRINT/SPEEDSTER/LAUNCHER/HANDLER, ±15% stat tradeoffs,
+  class 0 = defaults so headless scenarios unchanged); player picks,
+  AI rivals take the other three (field always spans all four,
+  distinct paints). Laps 3/5/7 runtime-selectable (`Race::laps`).
+  Title screen is a 3-row picker (up/down rows, left/right values)
+  with gold highlight + scannable blurb (INSPIRATION §3.3). Menu
+  screenshot pixel-verified (1684 gold-highlight pixels in the picker
+  band); selftest PASS ×2 byte-identical; validate 0 errors.
+- **B3 audio + role-based AI** (`a85a67a`): collision bump event (low
+  thud + crack, player-involved significant contacts only); continuous
+  drift screech (intensity from drift slip — continuous, not one-shot);
+  `setEngine` wired (was never called — hum sat at idle since v1);
+  boost whoosh decay fixed (0.965/sample ≈ 3 ms click -> 0.9995/sample
+  ≈ 0.2 s); event latch no longer drops tones during a whoosh. AI
+  roles: COMET=AGGRESSIVE (late brakes, seeded brake-miss windows),
+  BLITZ=STEADY, VOLT=ERRATIC (seeded wobble spikes); ±3 m track-frame
+  avoidance of nearby karts. Roles shape the line only — rubber-band
+  skill contract untouched (guard 7 green). Selftest sim races the ROLE
+  set on all four layouts: PASS ×2 byte-identical, 4/4 finish, validate
+  0 errors, 74.3 fps.
+
+(verification gates + merge decision recorded below as they complete)

@@ -38,7 +38,35 @@
 - [x] Results screen polish (times, best lap)
 - [x] README screenshots (docs/screenshot.png referenced)
 - [ ] nix run app verified
-- [ ] Second track? (stretch)
+- [x] Second track? (stretch) — DONE, ×4 (v3 B1): four circuits + picker
+
+## P3 — v3 finishing pass (playtest-3 + INSPIRATION.md targets)
+
+- [x] A-series playtest-3 fixes: memory growth (per-frame command pool
+      reset), audio feed pacing, steer scrub, bounce collisions, camera
+      speed-feel (closer + dynamic FOV), NFS rubber band ±30% both
+      directions, spatial SSAO (32 samples, range-check, gamma)
+- [x] B1: four track layouts + title-screen course picker
+- [x] B2: menu picker (course / kart / laps rows, highlight + blurb)
+- [x] B3: audio additions (collision bump, continuous drift screech,
+      engine hum wired, whoosh decay fix) + role-based AI with seeded
+      bounded mistakes + proximity avoidance
+- [x] B4: four kart classes (stat tradeoffs, player picks, rivals take
+      the other three)
+- [x] B5: lap-count option (3 / 5 / 7)
+- [x] B6: docs (DECISIONS 29-39, PROGRESS v3 entries, README refresh,
+      TODO sweep)
+- [ ] C-gates: selftest ×2 / validate 0 errors / 300 s soak (fps+RSS
+      flat) / screenshots pixel-verified / FF-merge v3 -> main
+
+## Deferred (deliberate, see DECISIONS.md)
+
+- Temporal AO (motion-bits reprojection) — overkill for stylized;
+  spatial SSAO shipped instead (user-approved look)
+- Best-lap persistence / style score / time-trial mode (B5 candidates
+  cut for scope; laps option chosen instead)
+- True monospace/tabular HUD digits (font is a fixed 8x8 bitmap grid —
+  digits are already tabular-width by construction)
 
 ## Done log
 
