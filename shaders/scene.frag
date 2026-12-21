@@ -51,16 +51,19 @@ void main() {
   float rim = pow(1.0 - ndv, 3.0);
   lit += vec3(0.50, 0.62, 0.90) * (rim * vMat * 0.85);
 
-  // Halftone: screen-space dot grid — comic-book ink texture in shadows.
-  // Dot radius grows with darkness; dot pixels darken, gaps stay bright, so
-  // shadowed areas read as dotted shading instead of a flat ramp.
+  // Halftone: screen-space MICRO-dot grid — comic-book ink texture in shadows.
+  // Fine 3.5 px cells rotated 45° with dots capped at ~2 px (classic halftone
+  // reads as texture, not blobs — v2's 8 px cells rendered apple-sized dots).
+  // Dot radius grows with darkness; dot pixels darken gently (ink), gaps
+  // stay bright, so shadowed areas read as dotted shading, not a flat ramp.
   float darkness = clamp(1.0 - band, 0.0, 1.0);
-  vec2 grid = gl_FragCoord.xy / 8.0;
-  vec2 cell = fract(grid) - 0.5;
+  vec2 gp = vec2(gl_FragCoord.x + gl_FragCoord.y,
+                 gl_FragCoord.y - gl_FragCoord.x) * (0.70710678 / 3.5);
+  vec2 cell = fract(gp) - 0.5;
   float d = length(cell);
-  float r = 0.45 * darkness;                        // dot radius grows with darkness
-  float dots = smoothstep(r + 0.10, r - 0.05, d);   // 1 inside dot, 0 outside
-  lit *= mix(1.0, 0.48, darkness * dots * 0.72);    // dots = ink = darker
+  float r = 0.30 * darkness;                        // micro dot radius (<= ~1 px)
+  float dots = smoothstep(r + 0.08, r - 0.04, d);   // 1 inside dot, 0 outside
+  lit *= mix(1.0, 0.58, darkness * dots * 0.75);    // dots = ink = gently darker
 
   float dist = length(vWorldPos - ubo.cameraPos.xyz);
   float dd = dist * ubo.fog.w;

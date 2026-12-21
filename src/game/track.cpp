@@ -83,13 +83,36 @@ Track Track::build(const std::vector<Vec3>& controlPoints, uint64_t seed) {
     tr.centerline[j] = catmullClosed(controlPoints, u);
   }
 
-  // --- cumulative lengths ---
+  // --- cumulative lengths (horizontal arc length; the lap logic's s) ---
   tr.cumLen.assign(tr.sampleCount + 1, 0.0f);
   for (uint32_t i = 0; i < tr.sampleCount; i++) {
     Vec3 d = tr.centerline[(i + 1) % tr.sampleCount] - tr.centerline[i];
-    tr.cumLen[i + 1] = tr.cumLen[i] + d.length();
+    tr.cumLen[i + 1] = tr.cumLen[i] + Vec3{d.x, 0, d.z}.length();
   }
   tr.totalLen = tr.cumLen[tr.sampleCount];
+
+  // --- road elevation profile ---
+  // The road climbs and descends along the lap instead of cutting flat
+  // through the hills (v2 look: terrain rose right up to a level road and
+  // the road "clipped" through them). Waves are functions of s with INTEGER
+  // cycles per lap, so the profile is periodic — no jump at the start/finish
+  // seam. 3 + 7 + 11 cycles (~380/160/100 m wavelengths), amplitudes
+  // 2.2/1.2/0.5 m (max ~3.9 m, max slope ~6.5°): 3-4 crests per lap read
+  // clearly without making the road un drivable.
+  {
+    const float w = 2.0f * kPi / tr.totalLen; // base angular frequency
+    auto roadH = [&](float s) {
+      return 2.2f * std::sin(s * w * 3.0f + 1.7f) +
+             1.2f * std::sin(s * w * 7.0f + 0.4f) +
+             0.5f * std::sin(s * w * 11.0f);
+    };
+    tr.roadY.resize(tr.sampleCount);
+    for (uint32_t i = 0; i < tr.sampleCount; i++) {
+      tr.roadY[i] = roadH(tr.cumLen[i]);
+      tr.centerline[i].y = tr.roadY[i]; // road/curbs/pads/banner/item boxes
+                                       // all ride this elevation
+    }
+  }
 
   // --- boost pads & item boxes (fractions of total length) ---
   tr.boostPads = {{0.19f * tr.totalLen, 0.235f * tr.totalLen},
@@ -368,18 +391,49 @@ float Track::lateralDistance(const Vec3& pos, int i) const {
 }
 
 float Track::groundHeight(float x, float z) const {
-  // Rolling terrain: three sine waves (wavelengths ~155-300 m, combined
-  // amplitude <= ~3.5 m) so hills are clearly visible around the track.
-  // Faded to flat inside the corridor (flat within 9 m of the centerline,
-  // full hills by 32 m) so the road stays perfectly level. The -0.02 keeps
-  // the terrain 2 cm below the road surface where they meet (no z-fighting).
-  float dt = lateralDistance(Vec3{x, 0, z}, nearestIndex(Vec3{x, 0, z}));
-  float t = std::clamp((dt - 9.0f) / 23.0f, 0.0f, 1.0f);
+  // Terrain follows the ROAD elevation inside the corridor (2 cm below the
+  // road surface — no trench where hills meet the road, no z-fighting) and
+  // blends out over 18 m to free rolling hills: three sine waves
+  // (wavelengths ~155-300 m, combined amplitude <= ~3.5 m) so hills stay
+  // clearly visible around the track. Flat-to-road within halfWidth+2 m of
+  // the centerline, full hills by halfWidth+20 m.
+  int idx = nearestIndex(Vec3{x, 0, z});
+  float dt = lateralDistance(Vec3{x, 0, z}, idx);
+  float t = std::clamp((dt - (halfWidth + 2.0f)) / 18.0f, 0.0f, 1.0f);
   float fade = t * t * (3.0f - 2.0f * t); // smoothstep
-  float w = 1.90f * std::sin(x * 0.034f + 1.3f) * std::cos(z * 0.028f) +
-            1.10f * std::sin((x + z) * 0.021f + 0.8f) +
-            0.55f * std::cos(x * 0.040f - z * 0.031f);
-  return w * fade - 0.02f;
+  float hills = 1.90f * std::sin(x * 0.034f + 1.3f) * std::cos(z * 0.028f) +
+                1.10f * std::sin((x + z) * 0.021f + 0.8f) +
+                0.55f * std::cos(x * 0.040f - z * 0.031f);
+  float road = roadY[(size_t)idx] - 0.02f;
+  return road + (hills - road) * fade;
+}
+
+float Track::roadHeightAtS(float s) const {
+  // Lerp of the roadY profile between the samples bracketing s (wraps),
+  // mirroring pointAtS. cumLen is monotone -> binary search.
+  s = std::fmod(s, totalLen);
+  if (s < 0) s += totalLen;
+  int lo = 0, hi = (int)roadY.size() - 1;
+  while (lo < hi) {
+    int mid = (lo + hi + 1) / 2;
+    if (cumLen[(size_t)mid] <= s) lo = mid;
+    else hi = mid - 1;
+  }
+  int i = lo;
+  int j = (i + 1) % (int)roadY.size();
+  float segLen = cumLen[i + 1] - cumLen[i];
+  float t = segLen > 1e-4f ? (s - cumLen[i]) / segLen : 0;
+  return roadY[i] + (roadY[j] - roadY[i]) * t;
+}
+
+float Track::surfaceHeight(const Vec3& pos, float s, float lat) const {
+  // What a kart rides on: the road elevation on the road surface, blending
+  // to terrain height over ~3 m past the curb so karts never snap between
+  // road and hills at the edge.
+  float t = std::clamp((lat - (halfWidth + 0.7f)) / 3.0f, 0.0f, 1.0f);
+  float fade = t * t * (3.0f - 2.0f * t);
+  float road = roadHeightAtS(s);
+  return road + (groundHeight(pos.x, pos.z) - road) * fade;
 }
 
 Vec3 Track::pointAtS(float s) const {

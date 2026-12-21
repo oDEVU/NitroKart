@@ -11,8 +11,9 @@ namespace nk {
 
 struct Track {
   // Centerline: closed loop of N points (Catmull-Rom through control points).
-  std::vector<Vec3> centerline;   // N points
-  std::vector<float> cumLen;      // N+1 entries; cumLen[i] = arc length to point i
+  std::vector<Vec3> centerline;   // N points; y = road elevation at the sample
+  std::vector<float> cumLen;      // N+1 entries; cumLen[i] = horizontal arc length to point i
+  std::vector<float> roadY;       // N entries; road elevation profile along s
   float totalLen = 0;
   float halfWidth = 7.0f;         // road half width
   uint32_t sampleCount = 512;
@@ -43,11 +44,17 @@ struct Track {
   // Lateral distance from the centerline at index i.
   float lateralDistance(const Vec3& pos, int i) const;
 
-  // Terrain height at (x, z): gentle sine-wave rolling, flattened inside
-  // the track corridor so the road stays level. Used to plant scenery and
-  // to tessellate the ground mesh.
+  // Terrain height at (x, z): follows the road elevation inside the track
+  // corridor (2 cm below the road surface — no trench, no z-fighting) and
+  // blends out to free rolling hills. Used to plant scenery and to
+  // tessellate the ground mesh.
   float groundHeight(float x, float z) const;
-  // Point on the centerline at arc length s (wraps).
+  // Road elevation at arc length s (lerp of the roadY profile; wraps).
+  float roadHeightAtS(float s) const;
+  // What a kart rides on: road elevation on the road surface, blending to
+  // terrain height over ~3 m past the curb (no snapping at the edge).
+  float surfaceHeight(const Vec3& pos, float s, float lat) const;
+  // Point on the centerline at arc length s (wraps; includes elevation).
   Vec3 pointAtS(float s) const;
   // Tangent (heading) at arc length s.
   Vec3 tangentAtS(float s) const;

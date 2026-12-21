@@ -9,7 +9,8 @@ void Kart::reset(const Track& track, float startS, float lateral) {
   Vec3 c = track.pointAtS(startS);
   Vec3 t = track.tangentAtS(startS);
   Vec3 n{-t.z, 0, t.x};
-  pos = Vec3{c.x + n.x * lateral, 0, c.z + n.z * lateral};
+  // pointAtS carries the road elevation — karts start on the road surface.
+  pos = Vec3{c.x + n.x * lateral, c.y, c.z + n.z * lateral};
   yaw = std::atan2(t.z, t.x);
   progress = std::fmod(startS, track.totalLen);
   if (progress < 0) progress += track.totalLen;
@@ -124,11 +125,18 @@ void Kart::update(float dt, const Track& track, float raceTime, int targetLaps) 
     boostTimer = std::max(boostTimer, 1.15f);
   }
 
+  // --- ride the road ---
+  // Visual elevation follows the track's elevation profile: on the road the
+  // kart rides roadY(progress); past the curb it blends to terrain height.
+  // Physics stays on the flat XZ plane (laps use `progress`); only pos.y
+  // changes, so nothing else in the sim is affected.
+  pos.y = track.surfaceHeight(pos, progress, lat);
+
   // --- respawn if way off track ---
   if (lat > track.halfWidth + 9.f) {
     Vec3 rp = track.pointAtS(progress);
     Vec3 t = track.tangentAtS(progress);
-    pos = Vec3{rp.x, 0, rp.z};
+    pos = rp; // on the road surface, at road elevation
     yaw = std::atan2(t.z, t.x);
     speed = 0;
     boostTimer = 0;

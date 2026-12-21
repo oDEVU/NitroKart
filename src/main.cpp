@@ -18,6 +18,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <cmath>
+#include <algorithm>
 #include <string>
 
 namespace {
@@ -32,6 +33,34 @@ int runSelftest(uint64_t seed) {
   if (tr.totalLen < 200.f || tr.totalLen > 5000.f) {
     std::printf("[selftest] FAIL: track length out of range\n");
     return 1;
+  }
+
+  // --- road elevation profile (v3): periodic (no jump at the start/finish
+  // seam), in range, and terrain hugs the road inside the corridor (2 cm
+  // below — no trench where hills meet the road, no z-fighting).
+  {
+    float maxAbs = 0.f;
+    for (float y : tr.roadY) maxAbs = std::max(maxAbs, std::fabs(y));
+    if (maxAbs > 5.0f) {
+      std::printf("[selftest] FAIL: road elevation out of range (%.2f m)\n", maxAbs);
+      return 1;
+    }
+    float seam = std::fabs(tr.roadHeightAtS(tr.totalLen - 0.01f) -
+                           tr.roadHeightAtS(0.f));
+    if (seam > 0.05f) {
+      std::printf("[selftest] FAIL: elevation seam jump (%.4f m)\n", seam);
+      return 1;
+    }
+    Vec3 c0 = tr.pointAtS(0.f);
+    float gh0 = tr.groundHeight(c0.x, c0.z);
+    float want = tr.roadHeightAtS(0.f) - 0.02f;
+    if (std::fabs(gh0 - want) > 0.05f) {
+      std::printf("[selftest] FAIL: terrain does not follow road at s=0 (%.3f vs %.3f)\n",
+                  gh0, want);
+      return 1;
+    }
+    std::printf("[selftest] road elevation: max %.2f m, seam %.4f m, terrain@road %.3f m\n",
+                maxAbs, seam, gh0);
   }
 
   // --- mesh sanity: every vertex finite and inside sane world bounds.

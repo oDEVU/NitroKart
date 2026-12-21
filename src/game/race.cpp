@@ -110,7 +110,11 @@ void Race::step(float dt) {
   }
 
   // --- kart-vs-kart collisions (soft push apart) ---
-  constexpr float kRad = 1.3f;
+  // Hitbox radius: the baked kart is 2.19 x 1.43 m, so a 1.3 m radius (2.6 m
+  // diameter — wider than the kart) made karts "collide" while visually far
+  // apart. 0.8 m (1.6 m diameter) sits between width and length: bumps fire
+  // when the karts actually touch.
+  constexpr float kRad = 0.8f;
   for (int i = 0; i < kKarts; i++) {
     for (int j = i + 1; j < kKarts; j++) {
       Vec3 d = karts[j].pos - karts[i].pos;
