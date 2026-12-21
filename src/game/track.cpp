@@ -18,11 +18,20 @@
 namespace nk {
 
 std::vector<Vec3> Track::defaultControlPoints() {
-  // Flat circuit on the XZ plane (Y = up).
+  // v2 layout redesign: the old circuit's closing turn (the segment back to
+  // the start line) had a ~0.6 m curvature radius — far tighter than the
+  // 14 m road width — so the inner road edge folded through itself and
+  // "clipped" (visible since v1, unignorable once the game looked good).
+  //
+  // New shape (~1.26 km lap): long start/finish straight, two fast sweepers
+  // up the right side, a chicane section across the top for character, and
+  // a gentle wrap approach into the start line. Verified min curvature
+  // radius ~21 m (>> road half-width 7 m + curbs); the selftest asserts it.
+  // Elevation rides on top via the roadY profile (waves along s).
   return {
-      {0, 0, 0},     {260, 0, 0},   {350, 0, 80},  {330, 0, 200},
-      {220, 0, 260}, {80, 0, 240},  {-10, 0, 160}, {-70, 0, 90},
-      {-10, 0, 20},
+      {0, 0, 0},     {280, 0, 0},   {390, 0, 85},  {375, 0, 215},
+      {265, 0, 285}, {170, 0, 250}, {90, 0, 285},  {20, 0, 210},
+      {-30, 0, 120}, {-60, 0, 55},
   };
 }
 

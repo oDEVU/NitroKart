@@ -63,6 +63,33 @@ int runSelftest(uint64_t seed) {
                 maxAbs, seam, gh0);
   }
 
+  // --- curvature guard (v2 layout): no corner may be tighter than the road
+  // can physically follow — the old layout's ~0.6 m closing turn folded the
+  // inner road edge through itself (visible clipping since v1). 3-point
+  // circumradius on every other centerline sample; require >= 12 m
+  // (halfWidth 7 + curbs 0.7 + margin).
+  {
+    float minR = 1e30f;
+    int n = (int)tr.centerline.size();
+    for (int i = 0; i < n; i += 2) {
+      const Vec3& a = tr.centerline[(i + n - 2) % n];
+      const Vec3& b = tr.centerline[i];
+      const Vec3& c = tr.centerline[(i + 2) % n];
+      float ab = std::hypot(b.x - a.x, b.z - a.z);
+      float bc = std::hypot(c.x - b.x, c.z - b.z);
+      float ca = std::hypot(a.x - c.x, a.z - c.z);
+      float area = std::fabs((b.x - a.x) * (c.z - a.z) - (b.z - a.z) * (c.x - a.x)) / 2.f;
+      if (area < 1e-6f) continue; // straight: no curvature
+      float R = ab * bc * ca / (4.f * area);
+      minR = std::min(minR, R);
+    }
+    if (minR < 12.0f) {
+      std::printf("[selftest] FAIL: corner too tight (min radius %.2f m)\n", minR);
+      return 1;
+    }
+    std::printf("[selftest] track curvature: min radius %.1f m OK\n", minR);
+  }
+
   // --- mesh sanity: every vertex finite and inside sane world bounds.
   // (Catches the "runaway vertex" class of render glitches headlessly.)
   auto scanMesh = [&](const char* tag, const std::vector<nk::Vertex>& v) -> bool {
