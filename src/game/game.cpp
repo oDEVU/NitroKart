@@ -30,6 +30,34 @@ constexpr float kFovBase = 1.1864734f;   // 68 degrees
 constexpr float kFovGain = 0.2792527f;   // +16 degrees at top speed
 constexpr float kFovSmoothRate = 3.0f;   // 1/s exponential smoothing
 
+// --- UI theme (game-UI pass; design system recorded in DECISIONS.md).
+// Research-backed palette with fixed roles (max 3 hues + neutrals): a dark
+// panel base surface; ONE gold accent reserved for selection/primary/
+// highlight only (accent-is-a-signal — never decoration); text hierarchy
+// = tonal steps of a single neutral (white -> silver -> dim), never a
+// rainbow. Shape language: one 2px border weight on every panel, sharp
+// corners (pixel-font arcade look). Spacing tokens: 16px screen margin,
+// 10px panel padding. Panels carry the contrast guarantee for HUD clusters
+// over the world; text over the scene gets shadow/stroke treatments
+// ("if it does not read on the brightest AND the darkest scene, it does
+// not exist yet").
+namespace ui {
+// Semi-transparent scrims (HUD pipeline blends): panels read over the
+// world as dark plates, not solid black boxes. Alpha chosen so white text
+// keeps >= 4.5:1 contrast over BOTH the brightest sky and darkest ground.
+constexpr Vec4 panel{0.07f, 0.08f, 0.10f, 0.60f};     // base surface
+constexpr Vec4 panelEdge{0.30f, 0.34f, 0.40f, 0.85f}; // border neutral
+constexpr Vec4 gold{0.95f, 0.80f, 0.30f, 1};       // accent: selection/primary
+constexpr Vec4 white{1.f, 1.f, 1.f, 1};            // primary text
+constexpr Vec4 silver{0.82f, 0.85f, 0.88f, 1};     // secondary text
+constexpr Vec4 dim{0.62f, 0.65f, 0.70f, 1};        // hint / tertiary
+constexpr Vec4 good{0.30f, 0.90f, 0.45f, 1};       // success state (GO/winner)
+constexpr Vec4 boostC{0.95f, 0.72f, 0.20f, 1};     // boost state
+constexpr Vec4 slowC{0.72f, 0.50f, 0.92f, 1};      // slowed state
+constexpr float kMargin = 16.f; // safe-frame margin from screen edges
+constexpr float kPad = 10.f;    // panel padding
+} // namespace ui
+
 } // namespace
 
 bool Game::init(SDL_Window* window, uint32_t w, uint32_t h,
@@ -465,18 +493,31 @@ void Game::postStep() {
 
 void Game::buildHud() {
   hud_.begin(int(width_), int(height_));
-  const Vec4 white{1, 1, 1, 1};
-  const Vec4 gold{0.95f, 0.80f, 0.30f, 1};
-  const Vec4 dim{0.75f, 0.78f, 0.82f, 1};
+  using ui::white;
+  using ui::gold;
+  using ui::dim;
 
   switch (state_) {
     case kMenu: {
       const float cx = float(width_) * 0.5f;
-      hud_.textCentered(cx, 55.f, 6.0f, gold, "NITRO KART");
-      hud_.textCentered(cx, 135.f, 2.0f, white, "A 3D KART RACER IN VULKAN");
 
-      // --- B1/B4/B5 picker: three scannable rows; the selected row is
-      // highlighted (gold + ">") and carries a "< >" cycle hint.
+      // Identity block: stroked title (over the orbiting scene) + a gold
+      // accent underline anchoring the logo — accent = identity here, and
+      // nowhere else on this screen except the selection/primary below.
+      hud_.strokeTextCentered(cx, 52.f, 6.0f, ui::gold, "NITRO KART");
+      hud_.rect(cx - 160.f, 116.f, 320.f, 4.f, ui::gold);
+      hud_.textCentered(cx, 136.f, 1.5f, ui::silver,
+                        "A 3D KART RACER IN VULKAN");
+
+      // Picker: ONE grouped panel (proximity before containers — the three
+      // rows are the group), drawn as an italic parallelogram (the speed
+      // slant reads as motion — racing-game shape language). Selected row
+      // gets a bright fill band + gold text + ">" marker: a state change,
+      // not decoration. Unselected rows stay quiet.
+      constexpr float kSlant = 10.f;
+      const float pw = 480.f, px = cx - pw * 0.5f, py0 = 180.f, ph = 152.f;
+      hud_.panelQuad(px + kSlant, py0, px + pw + kSlant, py0, px + pw, py0 + ph,
+                     px, py0 + ph, ui::panel, ui::panelEdge);
       char vals[3][48];
       std::snprintf(vals[0], sizeof(vals[0]), "%s",
                     Track::layouts()[race_.layoutIdx].name);
@@ -484,115 +525,193 @@ void Game::buildHud() {
                     kartClassAt(race_.kartClass).name);
       std::snprintf(vals[2], sizeof(vals[2]), "%d LAPS", race_.laps);
       const char* labels[3] = {"COURSE", "KART", "LAPS"};
-      const float py = 205.f;
       for (int r = 0; r < 3; r++) {
         const bool sel = (r == menuRow_);
-        const float rx = cx - 235.f;
-        const Vec4 col = sel ? gold : dim;
-        hud_.textf(rx, py + r * 46.f, 1.5f, col, sel ? "> " : "   ");
-        hud_.textf(rx + 27.f, py + r * 46.f, 1.5f, col, labels[r]);
-        const float vw = hud_.textf(rx + 130.f, py + r * 46.f, 2.0f,
-                                    sel ? gold : white, vals[r]);
+        // Rows centered in the panel: inner box = ph-4 = 148 tall, stack =
+        // 2 pitches (44) + 16px ink = 104 -> offset (148-104)/2 = 22.
+        const float ry = py0 + 2.f + 22.f + float(r) * 44.f;
+        if (sel) {
+          // Slant-aware band: its corners ride the panel's inner edges, so
+          // it never pokes out of the slanted frame (an axis-aligned rect
+          // would stick out on the slanted side). Band centers the ink.
+          const float ya = ry - 10.f, yb = ry + 26.f;
+          const float t0 = (ya - py0 - 2.f) / (ph - 4.f);
+          const float t1 = (yb - py0 - 2.f) / (ph - 4.f);
+          const float xl0 = px + 12.f - kSlant * t0, xr0 = px + pw + 8.f - kSlant * t0;
+          const float xl1 = px + 12.f - kSlant * t1, xr1 = px + pw + 8.f - kSlant * t1;
+          hud_.quad4(xl0, ya, xr0, ya, xr1, yb, xl1, yb,
+                     Vec4{0.16f, 0.18f, 0.22f, 0.5f}); // selected row band
+        }
+        hud_.textf(px + ui::kPad + 6.f, ry, 1.5f,
+                   sel ? ui::gold : ui::silver, sel ? ">" : " ");
+        hud_.textf(px + ui::kPad + 24.f, ry, 1.5f,
+                   sel ? ui::gold : ui::dim, labels[r]);
+        const float vw = hud_.textf(px + ui::kPad + 130.f, ry, 2.0f,
+                                    sel ? ui::gold : ui::white, vals[r]);
         if (sel)
-          hud_.textf(rx + 130.f + vw + 22.f, py + r * 46.f, 1.5f, dim, "<  >");
+          hud_.textf(px + ui::kPad + 130.f + vw + 16.f, ry, 1.3f,
+                     ui::dim, "<  >"); // cycle hint (input-first nav)
       }
-      // Scannable description of the selected option (INSPIRATION §3.3:
-      // punchy cards, not walls of text).
+      // Scannable blurb for the selected option (INSPIRATION §3.3: punchy
+      // cards, not walls of text).
       char infoBuf[64];
       const char* info = "";
       if (menuRow_ == 1) {
         info = kartClassAt(race_.kartClass).blurb;
       } else if (menuRow_ == 0) {
-        std::snprintf(infoBuf, sizeof(infoBuf), "%.0f m per lap",
+        std::snprintf(infoBuf, sizeof(infoBuf), "%.0f M PER LAP",
                       race_.track.totalLen);
         info = infoBuf;
       }
-      if (info[0]) hud_.textCentered(cx, 348.f, 1.3f, dim, info);
+      if (info[0]) hud_.textCentered(cx, py0 + 184.f, 1.3f, ui::dim, info);
 
-      if (std::sin(menuT_ * 3.f) > -0.4f) {
-        hud_.textCentered(cx, 408.f, 2.5f, gold, "PRESS ENTER TO RACE");
-      }
-      const float y = float(height_) - 150.f;
-      hud_.textCentered(cx, y, 1.5f, dim,
-                        "UP / DOWN  SELECT      LEFT / RIGHT  CHANGE");
-      hud_.textCentered(cx, y + 24.f, 1.5f, dim,
-                        "W/S THROTTLE+BRAKE    A/D STEER    SHIFT DRIFT");
-      hud_.textCentered(cx, y + 48.f, 1.5f, dim,
-                        "ENTER START   ESC QUIT   R RESTART   M MUTE");
+      // Primary action = the focal point: pulsing gold, shadowed over the
+      // scene. Accent + motion says "this is what you do on this screen".
+      if (std::sin(menuT_ * 3.f) > -0.4f)
+        hud_.textShadowCentered(cx, 392.f, 2.5f, ui::gold,
+                                "PRESS ENTER TO RACE");
+
+      // Controls: one quiet strip at the bottom (a hint, not a wall).
+      // Flat bar (footer strips stay axis-aligned; the slant belongs to
+      // the panels that lean).
+      hud_.panel(ui::kMargin, float(height_) - 56.f,
+                 float(width_) - 2.f * ui::kMargin, 40.f,
+                 ui::panel, ui::panelEdge);
+      hud_.textCentered(cx, float(height_) - 46.f, 1.3f, ui::dim,
+                        "UP/DOWN SELECT   LEFT/RIGHT CHANGE   "
+                        "ENTER START   ESC QUIT   M MUTE");
       break;
     }
     case kRacing: {
-      // Lap + position (top-left).
       const Kart& p = race_.karts[race_.playerIdx];
-      hud_.textf(16, 12, 2.0f, white, "LAP %d/%d",
-                 std::min(p.lapsDone + 1, race_.laps), race_.laps);
-      hud_.textf(16, 40, 2.0f, white, "POS %d/%d", race_.playerPosition(),
-                 Race::kKarts);
+      const float cx = float(width_) * 0.5f;
 
-      // Time + best lap (top-right).
+      // --- Lap + position: top-left TRAPEZOID leaning toward the corner
+      // (slanted bottom edge, flush top/left). Panels are semi-transparent
+      // scrims now, sized to their content — not giant black boxes.
+      constexpr float kSlant = 10.f; // horizontal lean of the slanted edge
+      const float lw = 156.f, lh = 58.f;
+      hud_.panelQuad(ui::kMargin, ui::kMargin, ui::kMargin + lw, ui::kMargin,
+                     ui::kMargin + lw - kSlant, ui::kMargin + lh,
+                     ui::kMargin, ui::kMargin + lh, ui::panel, ui::panelEdge);
+      hud_.textf(ui::kMargin + ui::kPad, ui::kMargin + 10.f, 2.0f, ui::white,
+                 "LAP %d/%d", std::min(p.lapsDone + 1, race_.laps), race_.laps);
+      hud_.textf(ui::kMargin + ui::kPad, ui::kMargin + 32.f, 2.0f, ui::white,
+                 "POS %d/%d", race_.playerPosition(), Race::kKarts);
+
+      // --- Time + best lap: top-right trapezoid (slanted bottom edge,
+      // flush top/right). BEST off-screen bug FIXED: width is computed
+      // from the FULL drawn string ("BEST <time>"), not just the time.
+      const float tw2 = 200.f;
+      const float tx = float(width_) - ui::kMargin - tw2;
+      hud_.panelQuad(tx, ui::kMargin, tx + tw2, ui::kMargin, tx + tw2,
+                     ui::kMargin + lh, tx + kSlant, ui::kMargin + lh,
+                     ui::panel, ui::panelEdge);
+      // Vertical centering: glyph ink height = 8*scale, so the stack is
+      // 20px (time) [+ 16px for the BEST line]. Center the stack in the
+      // panel's inner box (lh - 2*border) instead of stacking from the top.
       std::string timeStr = fmtTime(race_.time);
-      float tw = timeStr.size() * 9.f * 2.f;
-      hud_.text(float(width_) - tw - 16, 12, 2.0f, white, timeStr);
-      if (p.bestLap < 1e8f) {
-        std::string best = fmtTime(p.bestLap);
+      float tw = timeStr.size() * 9.f * 2.5f;
+      const bool hasBest = p.bestLap < 1e8f;
+      const float stack = hasBest ? 36.f : 20.f;
+      const float y0 = ui::kMargin + 2.f + (lh - 4.f - stack) * 0.5f;
+      hud_.text(tx + tw2 - ui::kPad - tw, y0, 2.5f, ui::white, timeStr);
+      if (hasBest) {
+        std::string best = "BEST " + fmtTime(p.bestLap);
         float bw = best.size() * 9.f * 1.5f;
-        hud_.textf(float(width_) - bw - 16, 44, 1.5f, dim, "BEST %s", best.c_str());
+        hud_.text(tx + tw2 - ui::kPad - bw, y0 + 24.f, 1.5f, ui::gold, best);
       }
 
-      // Speed (bottom-left).
-      hud_.textf(16, float(height_) - 44, 2.0f, white, "%d KM/H",
-                 int(std::fabs(p.speed) * 3.6f));
-
-      // Drift charge meter (above the speed): stage-coloured fill while
-      // drifting — grey (charging) -> blue -> orange -> purple (max charge).
-      // Release past the first stage fires the mini-turbo.
+      // --- Speed: bottom-left parallelogram leaning toward the corner
+      // (slanted top edge, flush bottom/left). Big number readable
+      // peripherally; drift meter INSIDE the same panel (no nested
+      // containers — "a racing HUD isn't read, it's glanced at").
+      const float sh = 72.f; // taller: number + drift meter, both centered
+      const float sy0 = float(height_) - ui::kMargin - sh;
+      const float spw = 200.f;
+      hud_.panelQuad(ui::kMargin + kSlant, sy0, ui::kMargin + kSlant + spw, sy0,
+                     ui::kMargin + spw, sy0 + sh, ui::kMargin, sy0 + sh,
+                     ui::panel, ui::panelEdge);
+      // Content starts clear of the slanted border: at the text row the
+      // panel's inner left edge is at ~kMargin+kSlant+2, so pad from there.
+      // Stack (20px number [+ 16px meter]) centered in the inner box.
+      const float sstack = p.drifting ? 36.f : 20.f;
+      const float sy0v = sy0 + 2.f + (sh - 4.f - sstack) * 0.5f;
+      hud_.textf(ui::kMargin + kSlant + 6.f, sy0v, 2.5f, ui::white,
+                 "%d KM/H", int(std::fabs(p.speed) * 3.6f));
+      // Drift charge meter: stage-coloured fill while drifting — grey
+      // (charging) -> blue -> orange -> purple (max charge). Release past
+      // the first stage fires the mini-turbo.
       if (p.drifting) {
-        const float mx = 16.f, my = float(height_) - 66.f;
-        const float mw = 130.f, mh = 8.f;
-        hud_.rect(mx, my, mw, mh, Vec4{0.08f, 0.08f, 0.10f, 1}); // track
+        const float mx = ui::kMargin + kSlant + 6.f; // clear of the slant
+        const float my = sy0v + 26.f;
+        hud_.rect(mx, my, 170.f, 10.f, Vec4{0.16f, 0.17f, 0.20f, 1}); // track
         float frac = p.driftCharge / 2.6f;
         if (frac > 1.f) frac = 1.f;
         Vec4 stage = p.driftCharge < 0.7f ? Vec4{0.45f, 0.50f, 0.62f, 1}
                    : p.driftCharge < 1.4f ? Vec4{0.30f, 0.55f, 0.95f, 1}
                    : p.driftCharge < 2.1f ? Vec4{0.95f, 0.60f, 0.20f, 1}
                                           : Vec4{0.78f, 0.38f, 0.88f, 1};
-        hud_.rect(mx, my, mw * frac, mh, stage);
+        hud_.rect(mx, my, 170.f * frac, 10.f, stage);
       }
 
-      // Countdown / GO / messages (center).
+      // --- Countdown / GO / messages: over the scene, so they carry their
+      // own contrast guarantee — stroked headlines, shadowed messages.
       if (race_.isCountdown()) {
         int c = int(std::ceil(race_.countdown));
-        hud_.textCentered(float(width_) * 0.5f, float(height_) * 0.30f, 8.0f,
-                          gold, std::to_string(c));
+        hud_.strokeTextCentered(cx, float(height_) * 0.30f, 8.0f,
+                                ui::gold, std::to_string(c));
       } else if (race_.goFlash > 0.f) {
-        hud_.textCentered(float(width_) * 0.5f, float(height_) * 0.30f, 6.0f,
-                          Vec4{0.3f, 0.9f, 0.4f, 1}, "GO!");
+        hud_.strokeTextCentered(cx, float(height_) * 0.30f, 6.0f,
+                                ui::good, "GO!");
       } else if (hudMsgT_ > 0.f) {
-        hud_.textCentered(float(width_) * 0.5f, float(height_) * 0.30f, 3.0f,
-                          gold, hudMsg_);
+        hud_.textShadowCentered(cx, float(height_) * 0.30f, 3.0f,
+                                ui::gold, hudMsg_);
         hudMsgT_ -= 1.f / 60.f;
       }
+      // Item feedback (transient, bottom-centre — the eyes' rest zone):
+      // shadowed + colour-coded state, paired with the audio cue.
       if (p.boostTimer > 0.05f) {
-        hud_.textCentered(float(width_) * 0.5f, float(height_) - 60.f, 2.0f,
-                          Vec4{0.95f, 0.72f, 0.2f, 1}, "BOOST!");
+        hud_.textShadowCentered(cx, float(height_) - 60.f, 2.0f,
+                                ui::boostC, "BOOST!");
       } else if (p.slowTimer > 0.05f) {
-        hud_.textCentered(float(width_) * 0.5f, float(height_) - 60.f, 2.0f,
-                          Vec4{0.7f, 0.5f, 0.9f, 1}, "SLOWED!");
+        hud_.textShadowCentered(cx, float(height_) - 60.f, 2.0f,
+                                ui::slowC, "SLOWED!");
       }
       break;
     }
     case kPaused: {
-      hud_.rect(0, 0, float(width_), float(height_), Vec4{0.05f, 0.06f, 0.08f, 1});
-      hud_.textCentered(float(width_) * 0.5f, float(height_) * 0.35f, 5.0f,
-                        white, "PAUSED");
-      hud_.textCentered(float(width_) * 0.5f, float(height_) * 0.50f, 2.0f,
-                        dim, "ENTER / ESC  RESUME    R  RESTART");
+      // Full-screen scrim + one centered card (modal convention: the pause
+      // menu is a focused modal, not floating text). Italic slant = the
+      // racing shape language.
+      hud_.rect(0, 0, float(width_), float(height_),
+                Vec4{0.05f, 0.06f, 0.08f, 0.82f});
+      const float cx = float(width_) * 0.5f;
+      constexpr float kSlant = 10.f;
+      const float cw = 480.f, cpx = cx - cw * 0.5f, cpy = float(height_) * 0.32f;
+      hud_.panelQuad(cpx + kSlant, cpy, cpx + cw + kSlant, cpy, cpx + cw,
+                     cpy + 120.f, cpx, cpy + 120.f, ui::panel, ui::panelEdge);
+      hud_.strokeTextCentered(cx, cpy + 20.f, 4.0f, ui::white, "PAUSED");
+      hud_.textCentered(cx, cpy + 88.f, 1.3f, ui::silver,
+                        "ENTER / ESC  RESUME    R  RESTART");
       break;
     }
     case kResults: {
-      hud_.rect(0, 0, float(width_), float(height_), Vec4{0.05f, 0.06f, 0.08f, 1});
-      hud_.textCentered(float(width_) * 0.5f, 80.f, 4.0f, gold, "RESULTS");
-      float y = float(height_) * 0.30f;
+      // Scrim + stroked title + one standings panel (the focal card) +
+      // shadowed headline. Player row = gold (selection role), the rest
+      // silver; place is ALSO the row position, so colour never carries
+      // meaning alone (colour-blind safe).
+      hud_.rect(0, 0, float(width_), float(height_),
+                Vec4{0.05f, 0.06f, 0.08f, 0.82f});
+      const float cx = float(width_) * 0.5f;
+      hud_.strokeTextCentered(cx, 60.f, 4.0f, ui::gold, "RESULTS");
+      // Standings: italic-slant panel, sized to the rows (tight, not a
+      // giant box). Player row = gold (selection role); place is ALSO the
+      // row position, so colour never carries meaning alone.
+      constexpr float kSlant = 10.f;
+      const float pw = 400.f, px = cx - pw * 0.5f, py0 = 128.f;
+      hud_.panelQuad(px + kSlant, py0, px + pw + kSlant, py0, px + pw,
+                     py0 + 180.f, px, py0 + 180.f, ui::panel, ui::panelEdge);
       for (int i = 0; i < Race::kKarts; i++) {
         const Kart& k = race_.karts[race_.standings[i]];
         char line[80];
@@ -603,19 +722,20 @@ void Game::buildHud() {
           std::snprintf(line, sizeof(line), "%d.  %-6s  LAP %d", i + 1, k.name,
                         k.lapsDone);
         }
-        hud_.textCentered(float(width_) * 0.5f, y + float(i) * 34.f, 2.0f,
-                          i == 0 ? Vec4{0.3f, 0.9f, 0.4f, 1} : white, line);
+        // Inner box = ph-4 = 176 tall; stack = 3 pitches (40) + 16px ink =
+        // 136 -> offset (176-136)/2 = 20, centered.
+        hud_.textf(px + kSlant + 8.f, py0 + 2.f + 20.f + float(i) * 40.f, 2.0f,
+                   k.id == race_.playerIdx ? ui::gold : ui::silver, line);
       }
-      // Player place headline.
+      // Player place headline (shadowed over the scrim edge).
       char headline[48];
       std::snprintf(headline, sizeof(headline), "YOU FINISHED %d%s",
                     race_.playerPosition(),
                     race_.playerPosition() == 1 ? "ST!" : "TH!");
-      hud_.textCentered(float(width_) * 0.5f, float(height_) * 0.55f, 2.5f,
-                        gold, headline);
+      hud_.textShadowCentered(cx, py0 + 216.f, 2.5f, ui::gold, headline);
       if (std::sin(totalTime_ * 3.f) > -0.4f) {
-        hud_.textCentered(float(width_) * 0.5f, float(height_) - 90.f, 2.0f,
-                          dim, "ENTER  RACE AGAIN     ESC  QUIT");
+        hud_.textCentered(cx, float(height_) - 70.f, 1.5f, ui::dim,
+                          "ENTER  RACE AGAIN     ESC  QUIT");
       }
       break;
     }
@@ -626,30 +746,56 @@ void Game::buildHud() {
 }
 
 void Game::renderMinimap(HudBatcher& hud) {
+  // Game-UI pass: the old minimap was a bare dot cloud on a dark rect —
+  // now it reads as a track: framed panel (same border weight as every
+  // other panel = one shape language), the road as a bright RIBBON
+  // ("accessible ground is brighter" metaphor), a gold start/finish tick
+  // (known metaphor: the line you cross), and kart dots with dark outlines
+  // (shape redundancy — the outline carries identity even if a hue washes
+  // out; the player dot is white + biggest because white = importance).
+  // Framed panel leaning toward the bottom-right corner (slanted left
+  // edge, flush right/bottom — same shape language as the racing HUD).
+  // Map content is inset clear of the slanted edge so kart dots (with
+  // their outlines) never poke out of the frame.
   const float mw = 170.f, mh = 120.f;
-  float mx = float(width_) - mw - 14.f;
-  float my = float(height_) - mh - 14.f;
-  hud.rect(mx - 4, my - 4, mw + 8, mh + 8, Vec4{0.05f, 0.06f, 0.08f, 1});
+  constexpr float kSlant = 10.f;
+  const float fx = float(width_) - ui::kMargin - mw - 12.f; // frame left (flush bottom)
+  const float fy = float(height_) - ui::kMargin - mh - 12.f; // frame top
+  hud.panelQuad(fx - kSlant, fy, fx + mw + 12.f, fy, fx + mw + 12.f,
+                fy + mh + 12.f, fx, fy + mh + 12.f, ui::panel, ui::panelEdge);
 
+  // Map box inside the frame (inset past the slant on the left; right
+  // inset clears the frame edge for the kart dots' outlines).
+  const float bx = fx + 16.f, bz = fy + 8.f;
+  const float bw2 = mw - 14.f, bh2 = mh - 16.f;
   float spanX = std::max(1.f, bMaxX_ - bMinX_);
   float spanZ = std::max(1.f, bMaxZ_ - bMinZ_);
-  float s = std::min((mw - 8) / spanX, (mh - 8) / spanZ);
-  auto mapX = [&](float x) { return mx + 4 + (x - bMinX_) * s; };
-  auto mapZ = [&](float z) { return my + 4 + (z - bMinZ_) * s; };
+  float s = std::min(bw2 / spanX, bh2 / spanZ);
+  auto mapX = [&](float x) { return bx + (x - bMinX_) * s; };
+  auto mapZ = [&](float z) { return bz + (z - bMinZ_) * s; };
 
-  // Road: dots along the centerline.
-  const Vec4 road{0.50f, 0.55f, 0.62f, 1};
-  for (size_t i = 0; i < race_.track.centerline.size(); i += 4) {
-    const auto& p = race_.track.centerline[i];
-    hud.rect(mapX(p.x) - 1, mapZ(p.z) - 1, 2, 2, road);
+  // Road ribbon: thick segments along the centerline (every other sample).
+  const Vec4 road{0.58f, 0.62f, 0.70f, 1};
+  const auto& cl = race_.track.centerline;
+  for (size_t i = 0; i + 1 < cl.size(); i += 2) {
+    float x0 = mapX(cl[i].x), z0 = mapZ(cl[i].z);
+    float x1 = mapX(cl[i + 1].x), z1 = mapZ(cl[i + 1].z);
+    hud.rect(std::min(x0, x1) - 1.5f, std::min(z0, z1) - 1.5f,
+             std::fabs(x1 - x0) + 3.f, std::fabs(z1 - z0) + 3.f, road);
   }
 
-  // Karts: player biggest.
+  // Start/finish marker.
+  hud.rect(mapX(cl[0].x) - 2.5f, mapZ(cl[0].z) - 2.5f, 5.f, 5.f, ui::gold);
+
+  // Karts: dark outline under every dot, player white + biggest.
   for (int i = 0; i < Race::kKarts; i++) {
     const Kart& k = race_.karts[i];
-    float r = i == race_.playerIdx ? 2.5f : 1.5f;
-    Vec4 c = i == race_.playerIdx ? Vec4{1, 0.4f, 0.35f, 1} : k.color;
-    hud.rect(mapX(k.pos.x) - r, mapZ(k.pos.z) - r, r * 2, r * 2, c);
+    float r = i == race_.playerIdx ? 3.f : 2.f;
+    float x = mapX(k.pos.x), z = mapZ(k.pos.z);
+    hud.rect(x - r - 1.f, z - r - 1.f, (r + 1.f) * 2.f, (r + 1.f) * 2.f,
+             Vec4{0.05f, 0.05f, 0.07f, 1});
+    hud.rect(x - r, z - r, r * 2.f, r * 2.f,
+             i == race_.playerIdx ? Vec4{1, 1, 1, 1} : k.color);
   }
 }
 

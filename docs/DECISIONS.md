@@ -378,3 +378,21 @@ numerals, menu pacing) and drive B2/B3 below.
     (INSPIRATION §2: "bias the target away … rather than reading
     physics"). Crucially, roles/mistakes never touch `k.skill` — the
     rubber-band contract (guard 7) is untouched.
+40. **Game-UI design pass (user-directed): semi-transparent slanted
+    panels.** Research-backed system: panels are scrims, not solid boxes
+    — fill alpha 0.60 / edge 0.85 so white text keeps contrast over both
+    brightest sky and darkest ground; ONE accent color (gold) = selection
+    only; text hierarchy by tonal steps (white -> silver -> dim); panels
+    slanted (trapezoids leaning toward screen corners in the race HUD,
+    italic parallelograms in menus/modals — the racing-game shape
+    language); content vertically CENTERED in each panel's inner box
+    (ink height = 8*scale, stacks centered, not stacked from top pad);
+    all panel content inset clear of slanted borders (glyphs were sitting
+    ON the border). HUD pipeline gains alpha blending (SRC_ALPHA /
+    ONE_MINUS_SRC_ALPHA) — HUD-only, post passes stay unblended — and
+    its blend attachment writes RGB ONLY: blended HUD alpha (<1) made the
+    compositor show the desktop wallpaper THROUGH the window; the
+    swapchain must stay fully opaque, blending happens inside the window
+    over the game scene. Minimap re-built as track ribbon + gold
+    start/finish tick + outlined kart dots (shape redundancy: outline
+    carries identity even if a hue washes out).

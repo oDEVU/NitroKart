@@ -124,7 +124,7 @@ bool Renderer::createPipelines(std::string* err) {
                       uint32_t fLen, VkPipelineLayout layout,
                       const VkPipelineVertexInputStateCreateInfo* vin, bool cullBack,
                       bool depthTest, bool depthWrite, VkRenderPass rp,
-                      VkPipeline* out) -> bool {
+                      bool blendOn, VkPipeline* out) -> bool {
     VkShaderModuleCreateInfo vci{}, fci{};
     writeSPIRV(vci, vWords, vLen);
     writeSPIRV(fci, fWords, fLen);
@@ -155,7 +155,26 @@ bool Renderer::createPipelines(std::string* err) {
     gi.pRasterizationState = &rs;
     gi.pMultisampleState = &ms;
     gi.pDepthStencilState = &ds;
-    gi.pColorBlendState = &cb;
+    // Per-call blend state (the shared `cb` above stays blend-OFF for every
+    // other pipeline — post passes must never blend). HUD-only alpha blend:
+    // semi-transparent UI panels over the world; text keeps hard edges
+    // because hud.frag alpha-tests the atlas (discard < 0.5), so only
+    // panel quads (vertex alpha < 1) actually blend.
+    VkPipelineColorBlendAttachmentState bAttach = blend;
+    VkPipelineColorBlendStateCreateInfo bState = cb;
+    if (blendOn) {
+      bAttach.blendEnable = VK_TRUE;
+      bAttach.srcColorBlendFactor = VK_BLEND_FACTOR_SRC_ALPHA;
+      bAttach.dstColorBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+      bAttach.colorBlendOp = VK_BLEND_OP_ADD;
+      // Never write alpha: blended HUD alpha (<1) would let the compositor
+      // show the desktop wallpaper THROUGH the window. The swapchain must
+      // stay fully opaque; blending happens inside the window, over the
+      // game scene, not over the desktop.
+      bAttach.colorWriteMask &= ~VK_COLOR_COMPONENT_A_BIT;
+    }
+    bState.pAttachments = &bAttach;
+    gi.pColorBlendState = &bState;
     gi.pDynamicState = &dyn;
     gi.layout = layout;
     gi.renderPass = rp;
@@ -226,12 +245,14 @@ bool Renderer::createPipelines(std::string* err) {
   emptyVI.sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO;
 
   if (!makePipe(scene_vert_spv, scene_vert_spv_len, scene_frag_spv, scene_frag_spv_len,
-                sceneLayout_, &sceneVI, true, true, true, ctx_.renderPass(), &scenePipe_)) {
+                sceneLayout_, &sceneVI, true, true, true, ctx_.renderPass(), false,
+                &scenePipe_)) {
     *err = "scene pipeline failed";
     return false;
   }
   if (!makePipe(sky_vert_spv, sky_vert_spv_len, sky_frag_spv, sky_frag_spv_len,
-                sceneLayout_, &emptyVI, false, false, false, ctx_.renderPass(), &skyPipe_)) {
+                sceneLayout_, &emptyVI, false, false, false, ctx_.renderPass(), false,
+                &skyPipe_)) {
     *err = "sky pipeline failed";
     return false;
   }
@@ -239,7 +260,8 @@ bool Renderer::createPipelines(std::string* err) {
   // triangle), so it lands on top of the post-processed scene and never
   // blooms. Same pipeline state as before, just a different render pass.
   if (!makePipe(hud_vert_spv, hud_vert_spv_len, hud_frag_spv, hud_frag_spv_len,
-                hudLayout_, &hudVI, false, false, false, ctx_.compositeRenderPass(), &hudPipe_)) {
+                hudLayout_, &hudVI, false, false, false, ctx_.compositeRenderPass(),
+                true, &hudPipe_)) { // alpha blend ON: semi-transparent panels
     *err = "hud pipeline failed";
     return false;
   }
@@ -304,17 +326,20 @@ bool Renderer::createPipelines(std::string* err) {
   // bright / blur share post.vert (fullscreen triangle, no vertex input);
   // composite likewise. All: no cull, no depth.
   if (!makePipe(post_vert_spv, post_vert_spv_len, bright_frag_spv, bright_frag_spv_len,
-                post1Layout_, &emptyVI, false, false, false, ctx_.postRenderPass(), &brightPipe_)) {
+                post1Layout_, &emptyVI, false, false, false, ctx_.postRenderPass(), false,
+                &brightPipe_)) {
     *err = "bright pipeline failed";
     return false;
   }
   if (!makePipe(post_vert_spv, post_vert_spv_len, blur_frag_spv, blur_frag_spv_len,
-                post1Layout_, &emptyVI, false, false, false, ctx_.postRenderPass(), &blurPipe_)) {
+                post1Layout_, &emptyVI, false, false, false, ctx_.postRenderPass(), false,
+                &blurPipe_)) {
     *err = "blur pipeline failed";
     return false;
   }
   if (!makePipe(post_vert_spv, post_vert_spv_len, composite_frag_spv, composite_frag_spv_len,
-                post2Layout_, &emptyVI, false, false, false, ctx_.compositeRenderPass(), &compositePipe_)) {
+                post2Layout_, &emptyVI, false, false, false, ctx_.compositeRenderPass(), false,
+                &compositePipe_)) {
     *err = "composite pipeline failed";
     return false;
   }
@@ -322,7 +347,8 @@ bool Renderer::createPipelines(std::string* err) {
   // via the scene UBO at set0. No cull, no depth test (it WRITES the AO
   // target; the scene depth is sampled, not tested).
   if (!makePipe(post_vert_spv, post_vert_spv_len, ssao_frag_spv, ssao_frag_spv_len,
-                ssaoLayout_, &emptyVI, false, false, false, ctx_.postRenderPass(), &ssaoPipe_)) {
+                ssaoLayout_, &emptyVI, false, false, false, ctx_.postRenderPass(), false,
+                &ssaoPipe_)) {
     *err = "ssao pipeline failed";
     return false;
   }

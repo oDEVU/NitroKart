@@ -501,3 +501,9 @@ Evidence per commit: nix build green; --selftest PASS (guard 7 added);
   0 errors, 74.3 fps.
 
 (verification gates + merge decision recorded below as they complete)
+- Game-UI pass (user-directed): HUD/menu/pause/results rebuilt as
+  semi-transparent slanted panels (HUD pipeline alpha blend, RGB-only
+  writes after the wallpaper-through-alpha bug); panels sized to
+  content; stacks vertically centered; minimap as framed track ribbon.
+  Verified: solid-panel pixels 0, 176 distinct colors under a panel
+  (scene shows through), ink rows centered ±1 px, gold accent intact.
