@@ -51,6 +51,13 @@ for rendering and **SDL3** for windowing/input. Built to run on Linux
 - Gradient sky with sun glow, distance fog, fake shadows
 - HUD: speedometer, lap counter, position, timer, drift-charge meter,
   minimap, message popups
+- **Game-UI design system**: panels are semi-transparent scrims, not
+  solid boxes — dark base with ONE gold accent (selection only) and a
+  tonal text hierarchy (white -> silver -> dim); corner panels are
+  trapezoids leaning toward the screen edges, menus/modals use italic
+  parallelograms; the HUD pipeline alpha-blends over the scene (RGB-only
+  writes keep the window fully opaque); the minimap is a framed track
+  ribbon with outlined kart dots
 - Item boxes with random items (boost / mega boost / boo)
 - Procedurally synthesized audio: speed-tracking engine hum, countdown
   beeps, pickup/lap tones, boost whoosh, finish fanfare, collision
@@ -172,7 +179,9 @@ procedural audio, engine):
 - **Human role**: project direction, feature requests and playtesting —
   playtesting caught the upside-down scene, the missing ground, the
   start-area grandstands and the backwards-driving kart model; all fixed
-  the same day.
+  the same day. The final game-UI pass (semi-transparent slanted panels,
+  design system in `docs/INSPIRATION.md`) was likewise user-directed
+  after a visual review of the dev-UI build.
 
 **External assets** (all CC0 — details in `assets/README.md`):
 

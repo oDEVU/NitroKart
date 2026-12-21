@@ -507,3 +507,7 @@ Evidence per commit: nix build green; --selftest PASS (guard 7 added);
   content; stacks vertically centered; minimap as framed track ribbon.
   Verified: solid-panel pixels 0, 176 distinct colors under a panel
   (scene shows through), ink rows centered ±1 px, gold accent intact.
+- v3 close-out: C1 green (selftest x2 byte-identical on b462d45), C2
+  green (validate layers, 0 errors). C3 (300 s soak) and C4 (results-
+  screen screenshot) closed by OWNER decision: the UI was verified by
+  eye (owner) and the soak was deemed unnecessary. v3 FF-merged to main.
