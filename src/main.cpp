@@ -204,6 +204,122 @@ int runSelftest(uint64_t seed) {
     }
   }
 
+  // --- physics core checks (v2 physics redo): karts are now real rigid
+  // bodies — velocity vector accelerated by forces, tire grip spring,
+  // centrifugal drift slide (emergent, not scripted), impulse collisions.
+  // These mini scenarios pin the new model down.
+  {
+    using namespace nk::physics;
+    const float dt = 1.f / 60.f;
+
+    // (1) Acceleration is force-driven and capped at top speed.
+    {
+      RigidState s;
+      Tuning t;
+      Forces f;
+      f.throttle = 1.f;
+      f.maxSpeed = 40.f;
+      float prev = 0.f, maxSeen = 0.f;
+      for (int i = 0; i < 600; i++) { // 10 s
+        stepVehicle(s, f, t, dt);
+        if (s.longSpeed() < prev - 1e-4f) {
+          std::printf("[selftest] FAIL: speed dropped under throttle (%.2f -> %.2f)\n",
+                      prev, s.longSpeed());
+          return 1;
+        }
+        prev = s.longSpeed();
+        maxSeen = std::max(maxSeen, s.longSpeed());
+      }
+      if (std::fabs(maxSeen - 40.f) > 0.5f) {
+        std::printf("[selftest] FAIL: top speed not reached/capped (%.2f)\n", maxSeen);
+        return 1;
+      }
+    }
+
+    // (2) Drift slide is EMERGENT: at speed, drift+steer makes the kart
+    // slide outward of the turn (velocity vector lags the rotating heading
+    // via the centrifugal frame term + reduced grip). The old model had no
+    // lateral velocity at all. Releasing past 0.7 s must cash a mini-turbo.
+    {
+      Kart k;
+      k.reset(tr, 0.f, 0.f);
+      for (int i = 0; i < 180; i++) { // 3 s on the start straight -> ~40 m/s
+        k.throttle = 1.f;
+        k.update(dt, tr, float(i) * dt, 3);
+      }
+      if (k.speed < 30.f) {
+        std::printf("[selftest] FAIL: kart did not reach speed (%.2f)\n", k.speed);
+        return 1;
+      }
+      for (int i = 0; i < 43; i++) { // 0.72 s of drift + steer 0.5
+        k.throttle = 1.f; k.steer = 0.5f; k.drift = 1.f;
+        k.update(dt, tr, 3.f + float(i) * dt, 3);
+      }
+      if (!k.drifting) {
+        std::printf("[selftest] FAIL: drift not active\n");
+        return 1;
+      }
+      // steer=+1 turns toward +lateral; centrifugal slide is outward
+      // (velocity lags) => latSpeed must be clearly negative.
+      if (k.latSpeed() > -2.5f) {
+        std::printf("[selftest] FAIL: no drift slide (latSpeed %.2f)\n", k.latSpeed());
+        return 1;
+      }
+      for (int i = 0; i < 5; i++) { // release
+        k.throttle = 1.f; k.steer = 0.f; k.drift = 0.f;
+        k.update(dt, tr, 3.72f + float(i) * dt, 3);
+      }
+      if (k.boostTimer <= 0.f) {
+        std::printf("[selftest] FAIL: mini-turbo not cashed on drift release\n");
+        return 1;
+      }
+    }
+
+    // (3) Tire grip: normal cornering keeps slip modest (the grip spring
+    // tracks heading within ~1/gripStiff s); drift grip is what permits
+    // the slide.
+    {
+      RigidState s;
+      s.vel = Vec3{40.f, 0.f, 0.f};
+      Tuning t;
+      Forces f;
+      f.steer = 1.f;
+      f.maxSpeed = 40.f;
+      for (int i = 0; i < 60; i++) stepVehicle(s, f, t, dt); // 1 s of steering
+      if (std::fabs(s.latSpeed()) > 6.f) {
+        std::printf("[selftest] FAIL: normal grip too loose (latSpeed %.2f)\n",
+                    s.latSpeed());
+        return 1;
+      }
+    }
+
+    // (4) Impulse collisions conserve momentum exactly (equal and opposite
+    // impulses) and karts rebound instead of teleporting apart.
+    {
+      RigidState a, b;
+      a.pos = Vec3{0, 0, 0}; a.vel = Vec3{30.f, 0, 0}; a.yaw = 0.f;
+      b.pos = Vec3{1.f, 0, 0}; b.vel = Vec3{-10.f, 0, 0}; b.yaw = kPi;
+      // Overlap (dist 1.0 < 2r = 1.6), head-on approach.
+      Vec3 pBefore = a.vel + b.vel;
+      collideKarts(a, b, 0.8f, Tuning{});
+      Vec3 pAfter = a.vel + b.vel;
+      if ((pAfter - pBefore).length() > 1e-4f) {
+        std::printf("[selftest] FAIL: collision momentum not conserved\n");
+        return 1;
+      }
+      Vec3 n = (b.pos - a.pos).normalized();
+      float vRelN = (b.vel - a.vel).dot(n);
+      if (vRelN < -1e-3f) {
+        std::printf("[selftest] FAIL: karts still approaching after collision (%.2f)\n",
+                    vRelN);
+        return 1;
+      }
+    }
+
+    std::printf("[selftest] physics core: accel+cap, emergent drift slide, "
+                "grip, impulse momentum OK\n");
+  }
+
   const char* names[4] = {"A1", "A2", "A3", "A4"};
   const float skills[4] = {0.90f, 0.84f, 0.78f, 0.72f};
   const float lats[4] = {-4.5f, -1.5f, 1.5f, 4.5f};

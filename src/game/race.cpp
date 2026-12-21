@@ -111,27 +111,21 @@ void Race::step(float dt) {
     }
   }
 
-  // --- kart-vs-kart collisions (soft push apart) ---
+  // --- kart-vs-kart collisions (impulse-based, physics.hpp) ---
   // Hitbox radius: the baked kart is 2.19 x 1.43 m, so a 1.3 m radius (2.6 m
   // diameter — wider than the kart) made karts "collide" while visually far
   // apart. 0.8 m (1.6 m diameter) sits between width and length: bumps fire
   // when the karts actually touch.
+  //
+  // v2 physics redo: collisions exchange momentum with impulses (restitution
+  // bounce + tangential friction scrub) instead of teleporting the karts
+  // apart — total momentum is conserved exactly, and a bump feels like a
+  // bump: karts rebound off each other and scrub speed along the contact.
   constexpr float kRad = 0.8f;
+  const physics::Tuning ct; // only restitution/friction are read here
   for (int i = 0; i < kKarts; i++) {
     for (int j = i + 1; j < kKarts; j++) {
-      Vec3 d = karts[j].pos - karts[i].pos;
-      float dist2 = d.x * d.x + d.z * d.z;
-      float r2 = (2.f * kRad) * (2.f * kRad);
-      if (dist2 < r2 && dist2 > 1e-6f) {
-        float dist = std::sqrt(dist2);
-        float overlap = 2.f * kRad - dist;
-        Vec3 n{d.x / dist, 0, d.z / dist};
-        karts[i].pos = karts[i].pos - n * (overlap * 0.5f);
-        karts[j].pos = karts[j].pos + n * (overlap * 0.5f);
-        // Small speed penalty both ways (bumping is costly).
-        karts[i].speed *= 0.88f;
-        karts[j].speed *= 0.88f;
-      }
+      physics::collideKarts(karts[i], karts[j], kRad, ct);
     }
   }
 

@@ -1,4 +1,13 @@
-// kart.cpp — arcade kart physics.
+// kart.cpp — arcade kart physics: force/impulse core (see physics.hpp).
+//
+// The old model was kinematic: a scalar speed stepped along the heading,
+// drift "slide" scripted as a positional offset, no tire grip, no inertia.
+// This is a real rigid-body integration: velocity is a vector accelerated
+// by engine/brake/grip/drag forces; the heading rotates independently; the
+// centrifugal frame term + reduced drift grip make slides EMERGENT; and
+// vertical stays a visual surface-follow (no jumps in the game — a
+// suspension spring would lag ~0.9 m above the road on the steepest
+// slopes).
 #include "kart.hpp"
 #include <cmath>
 #include <algorithm>
@@ -12,6 +21,8 @@ void Kart::reset(const Track& track, float startS, float lateral) {
   // pointAtS carries the road elevation — karts start on the road surface.
   pos = Vec3{c.x + n.x * lateral, c.y, c.z + n.z * lateral};
   yaw = std::atan2(t.z, t.x);
+  vel = Vec3{0, 0, 0};
+  yawRate = 0.f;
   progress = std::fmod(startS, track.totalLen);
   if (progress < 0) progress += track.totalLen;
   lapsDone = 0;
@@ -21,7 +32,7 @@ void Kart::reset(const Track& track, float startS, float lateral) {
   lastLap = 0;
   bestLap = 1e9f;
   speed = 0;
-  throttle = brake = steer = 0;
+  throttle = brake = steer = drift = 0;
   boostTimer = slowTimer = driftCharge = respawnLock = 0;
   drifting = false;
   driftSlip = 0;
@@ -31,13 +42,12 @@ void Kart::reset(const Track& track, float startS, float lateral) {
 }
 
 void Kart::update(float dt, const Track& track, float raceTime, int targetLaps) {
-  constexpr float kReverseMax = 6.f; // m/s backwards
   // --- timers ---
   boostTimer = std::max(0.f, boostTimer - dt);
   slowTimer = std::max(0.f, slowTimer - dt);
   if (respawnLock > 0) {
     respawnLock -= dt;
-    throttle = brake = steer = 0;
+    throttle = brake = steer = drift = 0;
   }
 
   // --- track context (before moving) ---
@@ -45,48 +55,21 @@ void Kart::update(float dt, const Track& track, float raceTime, int targetLaps) 
   lat = track.lateralDistance(pos, ni);
   bool offroad = lat > track.halfWidth + 0.9f;
 
-  // --- effective speed limit ---
+  // --- effective speed limit (boost/slow/offroad modifiers, as before) ---
   float maxS = maxSpeed * skill;
   if (boostTimer > 0) maxS *= 1.38f;
   if (slowTimer > 0) maxS *= 0.72f;
   if (offroad) maxS *= 0.55f;
 
-  // --- throttle / brake ---
-  if (throttle > 0) {
-    float a = accel * (boostTimer > 0 ? 1.45f : 1.f) * (offroad ? 0.6f : 1.f);
-    speed += a * throttle * dt;
-  }
-  if (brake > 0) {
-    if (speed > 0.f) {
-      // Braking decelerates toward a stop, never past it.
-      speed = std::max(0.f, speed - brakeDecel * brake * dt);
-    } else {
-      // Holding brake while stopped (or reversing): slowly reverse.
-      speed -= 9.f * brake * dt;
-      speed = std::max(speed, -kReverseMax);
-    }
-  }
-  // coast drag when neither pressed
-  if (throttle <= 0 && brake <= 0) {
-    float drag = offroad ? 1.7f : 0.55f;
-    speed *= std::max(0.f, 1.f - drag * dt);
-    if (std::fabs(speed) < 0.4f) speed = 0;
-  }
-  // clamp
-  speed = std::clamp(speed, -kReverseMax, maxS);
-
-  // --- drift (arcade slide + charge) ---
-  // Dedicated button (Shift). Entry needs speed; the slide direction locks
-  // to the steer sign at entry — the kart slides OUTWARD of the turn while
-  // the nose points sharper (Mario-Kart-style drift feel). Charge builds
-  // while drifting; releasing past 0.7 s fires a mini-turbo scaled by the
-  // charge. Drifting replaces braking (no brake penalty).
+  // --- drift state machine (charge/cash rules unchanged). The slide is no
+  // longer scripted: reduced grip + the centrifugal frame term in
+  // stepVehicle make the kart slide outward of the turn on its own while
+  // the nose bites harder (driftBite).
   bool wantDrift = drift > 0.5f && std::fabs(speed) > 0.45f * maxS;
   if (wantDrift && !drifting) {
     drifting = true;
     driftDir = (steer >= 0.f) ? 1 : -1;
     driftCharge = 0.f;
-    driftSlip = 0.f;
   } else if (drifting && (drift <= 0.5f || std::fabs(speed) < 0.30f * maxS)) {
     // released (or spun down): cash the charge
     if (driftCharge >= 0.7f) {
@@ -94,30 +77,30 @@ void Kart::update(float dt, const Track& track, float raceTime, int targetLaps) 
     }
     drifting = false;
     driftCharge = 0.f;
-    driftSlip = 0.f;
     driftDir = 0;
   } else if (drifting) {
     driftCharge = std::min(driftCharge + dt, 2.6f);
-    // slide ramps smoothly toward ~30% of speed
-    driftSlip += (0.30f * std::fabs(speed) - driftSlip) * std::min(1.f, 4.f * dt);
   }
 
-  // --- steering ---
-  float authority = std::clamp(std::fabs(speed) / 10.f, 0.f, 1.f);
-  if (speed < 0) authority = -authority;
-  // drifting bites harder: the slide needs sharper steering to hold the arc
-  yaw += steer * steerRate * (drifting ? 1.45f : 1.f) * authority * dt;
-  yaw = normalizeAngle(yaw);
+  // --- physics tick: forces -> velocity vector -> position ---
+  physics::Tuning tune;
+  tune.accelF = accel;
+  tune.brakeF = brakeDecel;
+  tune.steerRate = steerRate;
+  physics::Forces f;
+  f.throttle = throttle;
+  f.brake = brake;
+  f.steer = steer;
+  f.drifting = drifting;
+  f.accelMul = (boostTimer > 0 ? 1.45f : 1.f) * (offroad ? 0.6f : 1.f);
+  f.dragLin = offroad ? 1.7f : 0.55f;
+  f.gripMul = (drifting ? tune.driftGripMul : 1.f) * (offroad ? 0.6f : 1.f);
+  f.maxSpeed = maxS;
+  physics::stepVehicle(*this, f, tune, dt);
 
-  // --- move ---
-  Vec3 f = forward();
-  pos += f * (speed * dt);
-  if (drifting && driftSlip > 0.f) {
-    // slide outward of the turn (lat = +90° of heading; driftDir locks the
-    // steer sign at entry, so the slide always opposes the turn centre)
-    Vec3 lat{-f.z, 0.f, f.x};
-    pos += lat * (-driftDir) * (driftSlip * dt);
-  }
+  // --- derived readouts (HUD / AI / selftest read `speed`) ---
+  speed = std::clamp(longSpeed(), -tune.reverseMax, maxS);
+  driftSlip = std::fabs(latSpeed());
 
   // --- project progress + lap logic (progress is continuous, unwrapped) ---
   float newS = track.projectProgress(pos, progress);
@@ -147,11 +130,7 @@ void Kart::update(float dt, const Track& track, float raceTime, int targetLaps) 
     boostTimer = std::max(boostTimer, 1.15f);
   }
 
-  // --- ride the road ---
-  // Visual elevation follows the track's elevation profile: on the road the
-  // kart rides roadY(progress); past the curb it blends to terrain height.
-  // Physics stays on the flat XZ plane (laps use `progress`); only pos.y
-  // changes, so nothing else in the sim is affected.
+  // --- ride the road (visual elevation; physics stays on the XZ plane) ---
   pos.y = track.surfaceHeight(pos, progress, lat);
 
   // --- respawn if way off track ---
@@ -160,6 +139,8 @@ void Kart::update(float dt, const Track& track, float raceTime, int targetLaps) 
     Vec3 t = track.tangentAtS(progress);
     pos = rp; // on the road surface, at road elevation
     yaw = std::atan2(t.z, t.x);
+    vel = Vec3{0, 0, 0};
+    yawRate = 0.f;
     speed = 0;
     boostTimer = 0;
     driftCharge = 0;
