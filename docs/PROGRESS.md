@@ -373,3 +373,57 @@ Evidence per increment: `nix build` green; `--selftest` PASS (elevation
 step (~74 fps with SSAO running). Commits: 27db034 (road+halftone+
 hitbox), 36cc420 (SSAO), 4e27be5 (palette), 15ebdf7 (layout), 7b29388
 (drift). Screenshots deferred (user directs when).
+
+## 2026-12-21 — graphics v2 fixes: broken SSAO band, terrain clipping, physics redo
+
+Playtest of the v2 completion pass found three real defects; all fixed
+overnight, each with a measurable guard (no screenshots committed).
+
+**SSAO "black line in the middle of the screen"** (fix 21021b3). Added a
+`--dump-post` debug readback (one-shot: AO/depth/scene images to raw
+files) — the first tool that could see inside the post chain. Pixel
+analysis: 838 dark AO pixels in a dense band at rows 176-254/360. Root
+cause: ssao.frag's worldFromUV built rays with ndc = uv*2-1, but its
+vUV comes from post.vert (y=0 at screen TOP; Vulkan clip -1 = top) while
+sky.frag's ray code assumes the opposite convention with an explicit
+flip. The rays mirrored vertically: the road half reconstructed as
+points above the camera -> garbage normals -> dark speckle band. Fix:
+flip the vertical NDC term. After: 221 scattered contact shadows, AO
+mean 0.984, 95% of pixels > 0.9.
+
+**Terrain clipping through the track** (fix a64c4af). New selftest guard
+measures poke-through directly: rebuild the terrain grid exactly as
+Track::build, compare bilinear terrain height (what the GPU interpolates
+in a quad) vs the road chord at road+curb latitudes (samples + chord
+midpoints, both sides). First run: FAIL 0.071 m — argmax dump showed the
+mechanism: terrain vertices used roadY[nearestIndex] (piecewise constant
+per 2.455 m sample) while the road ribbon is a continuous chord; at
+sample 70 (roadY 1.061 -> 1.339) a straddling cell landed 0.071 m above
+the chord. Secondary cause: 12 m grid cells straddling the old
+halfWidth+2 blend boundary bled hill heights across the footprint.
+Fixes: continuous polyline projection (nearest sample refined onto
+adjacent chords) + roadHeightAtS so the plateau IS the road's chord
+function 5 cm below it (deeper than the ~3.4 cm max chord sag); plateau
+extended to halfWidth+8 (>= cell*sqrt(2) — no footprint cell has an
+out-of-plateau vertex); grid 12 -> 6 m; blend 16 m. Measured: 0.0000 m.
+
+**Physics redo** (fix 58b220a). The old model was kinematic: scalar
+speed along heading, scripted drift slide offset, positional-teleport
+collisions. Rebinding the drift key had not touched the model — the
+playtest was right. New own force/impulse core (src/game/physics.hpp;
+DECISIONS #26 covers the Jolt/Box2D-vs-own choice): velocity vector
+accelerated by engine/brake/grip/drag forces; tire grip spring-damper on
+lateral velocity (30 1/s, x0.28 drifting); centrifugal frame term makes
+drift slides EMERGENT (velocity lags the rotating nose -> outward slide);
+impulse collisions (restitution + tangential friction, momentum
+conserved to 1e-4, verified in selftest). Kart inherits
+physics::RigidState; `speed` is derived (HUD/AI/selftest unchanged).
+Selftest physics scenarios: accel+cap, emergent outward drift slide +
+mini-turbo cash, grip bounds, impulse momentum/rebound. AI karts still
+finish 3 laps deterministically (111.5 s, twice).
+
+Evidence per fix: nix build green; --selftest PASS with the new guards
+(poke 0.0000, physics core OK); --validate --auto zero errors (~74 fps);
+20 s soak clean; --dump-post AO/scene healthy. Commits: 21021b3 (SSAO),
+a64c4af (terrain), 58b220a (physics). The --dump-post readback stays in
+the tree as a debug aid (flag-gated, one-shot, not in the render path).

@@ -26,9 +26,12 @@ for rendering and **SDL3** for windowing/input. Built to run on Linux
   **bloom**, separable blur and a composite that adds saturation + a
   screen-space vignette
 - Vivid "cartoon sunny" palette (karts, grass, asphalt, curbs, sky)
-- Arcade kart physics: acceleration, braking, reverse, speed-sensitive
-  steering, Shift-button drift that slides outward of the turn and
-  charges a staged mini-turbo, off-road slowdown, respawn
+- Arcade kart physics: a real force/impulse rigid-body core — velocity
+  vector accelerated by engine/brake/tire-grip/drag forces, speed-
+  sensitive steering, Shift-button drift whose outward slide emerges
+  from reduced grip + centrifugal inertia (charges a staged mini-turbo),
+  impulse-based kart collisions (momentum-conserving bumps), off-road
+  slowdown, respawn
 - 3 AI opponents that follow the racing line with skill-based rubber banding
 - 3-lap races with countdown, lap/position HUD, race timer, standings and
   a results screen

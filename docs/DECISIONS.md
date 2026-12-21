@@ -211,3 +211,49 @@ Design decisions and rationale (append-only).
     0.7 s fires a mini-turbo scaled by charge; spin-down cancels without
     cashing. Stage-coloured HUD meter (grey/blue/orange/purple) shows the
     charge. AI karts never drift (lap-time guard held).
+26. **Physics: own force/impulse core, not Jolt/Box2D.** The playtest
+    called the physics "basic" — correctly: it was kinematic (scalar
+    speed stepped along heading, scripted drift slide, positional-
+    teleport collisions). Rebound the drift key without touching the
+    model. Chosen: a compact own rigid-body core (`physics.hpp`) over
+    embedding Jolt/Box2D — zero dependencies (flake stays hermetic),
+    deterministic headless selftest, and arcade kart feel needs custom
+    grip/slide tuning anyway (a generic engine would fight us). Model:
+    velocity VECTOR accelerated by engine/brake/grip/drag forces; tire
+    grip = stiff spring-damper on lateral velocity (30 1/s, x0.28
+    drifting); centrifugal frame term d(lat)/dt = -yawRate*long makes
+    drift slides EMERGENT (velocity lags the rotating nose -> outward
+    slide); collisions = impulses (restitution + tangential friction,
+    momentum conserved exactly). Vertical stays visual surface-follow:
+    the game has no jumps and a suspension spring would lag ~0.9 m above
+    the road on the steepest slopes. Selftest pins it: accel+cap,
+    emergent outward drift slide, grip bounds, impulse momentum to 1e-4.
+27. **SSAO rays must flip Y — post.vert and sky.frag use opposite UV
+    conventions.** The "black line in the middle of the screen" was SSAO
+    reconstructing mirrored rays: post.vert emits vUV y=0 at the screen
+    TOP (Vulkan clip -1 = top), sky.frag's ray code assumes vUV in
+    [-1,1] with an explicit flip; ssao.frag copied the ray formula
+    without the flip, so screen-down pixels (the road half) reconstructed
+    as points ABOVE the camera — garbage normals, speckled dark occlusion
+    band. Fix: ndc = (uv.x*2-1, 1-uv.y*2). Lesson: when reusing ray
+    construction across shaders, check the UV convention, not just the
+    formula. Verified by --dump-post readback: 838 dark pixels in a band
+    -> 221 scattered contact shadows, AO mean 0.984.
+28. **Terrain follows the road's CHORD function, not sample-quantized
+    roadY.** "Terrain clips through the track" had two stacked causes:
+    (a) blend bleed — 12 m grid cells straddling the road-plateau blend
+    boundary interpolated hill heights (up to ~7 m above roadY) across
+    the road footprint; fixed by plateau halfWidth+8 (>= cell*sqrt(2),
+    so no footprint-covering cell has an out-of-plateau vertex), 6 m
+    cells, 16 m blend. (b) roadY quantization (the dominant one, found
+    by the new guard's argmax dump): terrain vertices took
+    roadY[nearestIndex] — piecewise CONSTANT per 2.455 m sample — while
+    the road ribbon is a continuous chord; a cell straddling a fast
+    elevation change (sample 70: 1.061 -> 1.339) landed 0.071 m ABOVE
+    the road chord. Fix: groundHeight uses a continuous polyline
+    projection (nearest sample refined onto adjacent chords) +
+    roadHeightAtS — the plateau IS the road surface's chord function,
+    5 cm below (deeper than the road's ~3.4 cm max chord sag). The
+    selftest now measures poke-through directly (bilinear terrain vs
+    road chord at footprint latitudes): 0.071 m -> 0.0000 m, guard
+    <= 1 cm.
