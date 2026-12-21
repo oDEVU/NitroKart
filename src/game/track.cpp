@@ -154,13 +154,14 @@ Track Track::build(const std::vector<Vec3>& controlPoints, uint64_t seed) {
 
   // --- ground: rolling terrain ---
   // v1 was one flat grass quad. The content pass added gentle sine-wave
-  // hills; this pass makes them clearly visible: bigger amplitude, shorter
-  // wavelengths and a tighter fade corridor (flat inside ~9 m of the
-  // centerline, full hills by ~32 m) so the ground visibly rises/falls
-  // around the track while the road itself stays perfectly level. The
-  // terrain extends well past the track (MARGIN) so hills read in the
-  // distance. Smooth normals from central differences; the outer edge
-  // blends into the horizon colour via distance fog.
+  // hills; the v2 completion pass makes them clearly visible AND makes the
+  // ground follow the road: inside the corridor the terrain sits 2 cm below
+  // roadY (no trench, no z-fighting), blending to the full rolling hills
+  // ~18 m past halfWidth+2 — so the road visibly rides up and over the
+  // landscape instead of cutting through it. The terrain extends well past
+  // the track (MARGIN) so hills read in the distance. Smooth normals from
+  // central differences; the outer edge blends into the horizon colour via
+  // distance fog.
   {
     const float MARGIN = 300.0f, CELL = 12.0f, EPS = 1.0f;
     float x0 = minX - MARGIN, z0 = minZ - MARGIN;

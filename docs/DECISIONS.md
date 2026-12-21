@@ -159,3 +159,55 @@ Design decisions and rationale (append-only).
     The fresnel rim was raised (`0.50/0.62/0.90 × rim × mat × 0.85`)
     so lit rims cross the bright-pass threshold (0.65) and glow — the
     "visible fresnel" the playtest asked for.
+21. **Road elevation is periodic waves along track progress, and physics
+    stays 2D.** The playtest called out that the road clipped through the
+    hills. `roadY(s)` sums three sine waves in integer cycles per lap
+    (3+7+11) so there is no seam jump at the start/finish line; amplitudes
+    2.2/1.2/0.5 m keep the max slope ~6.5° (driveable, readable as
+    elevation). `centerline.y = roadY` so every track element (road, curbs,
+    pads, banner, item boxes) rides it; `groundHeight` follows roadY inside
+    the corridor (2 cm below — no trench, no z-fighting) and blends to the
+    rolling hills over 18 m. Kart `pos.y = surfaceHeight(progress, lat)` is
+    visual only: lap logic, respawn and the AI all keep using 2D XZ
+    progress, so nothing gameplay-side changes. Selftest guards: elevation
+    range ≤ 5 m, seam jump < 0.05 m, terrain hugs road at s=0.
+22. **SSAO: camera-basis reconstruction, depth STORE + SHADER_READ,
+    `scene·ao` in the composite.** Supersedes decision 16's deferral — the
+    user explicitly asked for it. Depth is unprojected with the camera
+    basis (forward/right/up from the view matrix) instead of an inverse
+    projection matrix — cheaper and NaN-free by construction; normals come
+    from depth gradients. 16-point Fibonacci hemisphere kernel rotated per
+    pixel by a position hash (stable across frames — no flicker), occlusion
+    by depth comparison with bias + range check (no far-geometry bleeding).
+    Guards are written `!(x >= 0.5)` so NaN trips them (plain `<` compares
+    are always false for NaN). Plumbing: depth gains SAMPLED usage and the
+    scene render pass flips storeOp DONT_CARE → STORE with
+    finalLayout SHADER_READ (DONT_CARE does not guarantee readable
+    contents afterwards); NEAREST depth sampler (interpolated depth
+    corrupts reconstruction). The AO image shares `postRP_` and is written
+    once per frame — same single-write pattern as the bloom images.
+    Composite becomes `scene·ao + bloom·strength`, so bloom glow stays
+    bright while AO darkens crevices.
+23. **Palette direction flipped from soft to vivid.** Research (Mario Kart
+    World / Crash / F1 Race Stars style references) says kart racers live
+    on saturated, bright, high-key palettes under strong sunny daylight —
+    "NOT desaturated". v2's "softer = better" was the wrong direction; the
+    fix is vivid cartoon color: saturated karts/grass/curbs/pads, sunny
+    sky/haze, composite saturation 1.12 → 1.15. Bloom/vignette/halftone/
+    cel bands untouched (user likes those).
+24. **Track curvature is a measured, guarded property.** The old closing
+    turn had a ~0.6 m curvature radius — tighter than the 14 m road could
+    follow, so the inner edge folded through itself (visible clipping since
+    v1). Found by a 3-point circumradius scan of 2000 Catmull-Rom samples;
+    new layout measures 21.9 m min radius. The selftest now fails below
+    12 m (halfWidth 7 + curbs 0.7 + margin), so any future layout change
+    that folds a corner is caught at test time, not by playtesting.
+25. **Drift is a dedicated button with an outward slide, not brake+steer.**
+    The old "drift" charged while braking — no slide, binary boost. Now
+    Shift (L/R) drifts instead of braking: slide direction locks to the
+    steer sign at entry, the kart slides OUTWARD of the turn (ramping to
+    ~30% of speed) while steering bites 1.45× harder — nose points sharper
+    than the path (Mario-Kart feel). Charge builds to 2.6 s; releasing past
+    0.7 s fires a mini-turbo scaled by charge; spin-down cancels without
+    cashing. Stage-coloured HUD meter (grey/blue/orange/purple) shows the
+    charge. AI karts never drift (lap-time guard held).

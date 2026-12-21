@@ -296,3 +296,80 @@ verts, 4/4 karts, A1–A4 finish); `--validate --auto --seconds 8` zero
 validation errors, ~75 fps with the bloom chain running (bloom is only
 exercised here — `--selftest` is headless). Screenshots deferred per
 user ("only for repo sake" — take them when asked).
+
+## 2026-12-21 — graphics v2 COMPLETION: elevated road, SSAO, vivid palette, new layout, arcade drift
+
+Playtest critique of the v2 pass: road not elevated (clips through the
+hills — "are you this lazy to modify car physics?"), halftone dots
+apple-sized, kart hitboxes much bigger than the karts, SSAO missing,
+colors still "basics/flat", track layout needs changing (last turn
+clips since v1), physics should be proper arcade with drifting.
+(Note: an earlier commit in this series says "v3:" in its message —
+this is all graphics v2 work; v2 was never finished, not a new version.)
+
+**Road elevation** (the big one). The v2 hills rose right up to a flat
+road, which "cut through" them. Now:
+- `roadY` profile: periodic sine waves ALONG track progress (3+7+11
+  cycles per lap — integer cycles so there is no jump at the start/finish
+  seam; amplitudes 2.2/1.2/0.5 m, max slope ~6.5°). `centerline.y =
+  roadY`, so road/curbs/pads/checker/banner/item boxes all ride it.
+- `groundHeight`: terrain follows the road elevation inside the corridor
+  (2 cm below — no trench, no z-fighting) and blends to the rolling
+  hills over 18 m past halfWidth+2.
+- `Kart::update`: `pos.y = surfaceHeight(progress, lat)` — on the road
+  the kart rides roadY, past the curb it blends to terrain over ~3 m.
+  Physics stays on the flat XZ plane (laps use progress); reset/respawn
+  use road elevation; the chase camera follows p.pos, so it rides the
+  hills too.
+- Selftest guard: elevation range <= 5 m, seam jump < 0.05 m, terrain
+  hugs road at s=0. (Measured: max 3.57 m, seam 0.0006 m.)
+
+**SSAO** (was deferred in v2; user wants it). Half-res screen-space AO:
+- `ssao.frag`: world positions reconstructed from depth via the camera
+  basis (no inverse matrix), normals from depth gradients, 16-point
+  Fibonacci hemisphere kernel rotated per pixel (position hash — stable,
+  no flicker), depth-comparison occlusion with bias + range check.
+  NaN-safe guards (sky pixels, degenerate reconstruction).
+- Depth plumbing: + SAMPLED usage; scene RP depth storeOp DONT_CARE ->
+  STORE and finalLayout -> SHADER_READ (DONT_CARE store does not
+  guarantee readable contents afterwards). NEAREST depth sampler
+  (interpolating depth corrupts reconstruction).
+- AO image shares postRP_ (written once per frame — same single-write
+  pattern as bloom). Composite: `scene * ao + bloom * strength` (bloom
+  glow stays bright; AO darkens crevices/contact shadows). Pool bumped
+  to 9 sets / 9 samplers. game.cpp puts near/far in `ubo.screen.zw`.
+
+**Halftone**: 8 px cells -> 3.5 px rotated 45°, dots capped ~2 px, ink
+floor softened — micro-dot comic texture, not blobs.
+
+**Hitbox**: baked kart is 2.19 x 1.43 m; the 1.3 m radius (2.6 m
+diameter — wider than the kart) fired collisions while karts were
+visually far apart. kRad 1.3 -> 0.8.
+
+**Vivid palette** (art direction research: Mario Kart World / Crash /
+F1 Race Stars references — kart racers live on saturated, bright,
+high-key palettes under sunny daylight, "NOT desaturated"; the v2
+softening went the wrong way): vivid crimson/blue/green/amber karts,
+meadow-green grass, vivid curbs/pads/item box, sunny haze + sky,
+composite saturation 1.12 -> 1.15. Cel/halftone/fresnel/bloom/vignette
+untouched (user likes those).
+
+**Track layout**: the old closing turn had a ~0.6 m curvature radius —
+tighter than the 14 m road could follow, so the inner edge folded
+through itself (the "last turn clipping" since v1; verified by a
+2000-sample circumradius scan). New ~1.26 km shape: start/finish
+straight, two sweepers, chicane section, gentle wrap. Measured min
+radius 21.9 m. Selftest curvature guard: FAIL below 12 m.
+
+**Arcade drift**: old "drift" was brake+steer (drifting while braking,
+no slide, binary boost). Now: Shift button; slide outward of the turn
+(ramping to ~30% of speed) with 1.45x steering bite; charge to 2.6 s;
+release past 0.7 s fires a mini-turbo scaled by charge; spin-down
+cancels. Stage-coloured HUD charge meter (grey/blue/orange/purple).
+Menu hint + README updated. AI does not drift (lap-time guard held).
+
+Evidence per increment: `nix build` green; `--selftest` PASS (elevation
++ curvature guards); `--validate --auto` zero validation errors at every
+step (~74 fps with SSAO running). Commits: 27db034 (road+halftone+
+hitbox), 36cc420 (SSAO), 4e27be5 (palette), 15ebdf7 (layout), 7b29388
+(drift). Screenshots deferred (user directs when).

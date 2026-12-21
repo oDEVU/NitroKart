@@ -21,12 +21,14 @@ for rendering and **SDL3** for windowing/input. Built to run on Linux
   the terrain height
 - **Stylized "toon-lite" graphics** (no shadows, no raytracing):
   cel-shaded lighting with soft-edged bands, comic-book halftone dots in
-  shadows, fresnel rim light on paint/chrome, distance fog — finished by
-  a post-process chain: bright-pass **bloom**, separable blur and a
-  composite that adds saturation + a screen-space vignette
-- Softer, less-saturated palette (karts, grass, asphalt, curbs, sky)
+  shadows, fresnel rim light on paint/chrome, distance fog, screen-space
+  **ambient occlusion** — finished by a post-process chain: bright-pass
+  **bloom**, separable blur and a composite that adds saturation + a
+  screen-space vignette
+- Vivid "cartoon sunny" palette (karts, grass, asphalt, curbs, sky)
 - Arcade kart physics: acceleration, braking, reverse, speed-sensitive
-  steering, drift-charging mini-turbo, off-road slowdown, respawn
+  steering, Shift-button drift that slides outward of the turn and
+  charges a staged mini-turbo, off-road slowdown, respawn
 - 3 AI opponents that follow the racing line with skill-based rubber banding
 - 3-lap races with countdown, lap/position HUD, race timer, standings and
   a results screen
