@@ -22,7 +22,7 @@ minimap is a framed track ribbon.
 ## Features
 
 - **Four circuits** selectable on the title screen (Sunny Circuit,
-  Sunny Speedway, Grand Prix, Tech Loop — 1.0–1.4 km each, every
+  Sunny Speedway, Grand Prix, Tech Loop — 1.01–1.42 km each, every
   layout geometry-guarded by the selftest): procedurally generated
   with curbs, boost pads, item boxes and a start/finish banner
 - **Real 3D models** (CC0): the four karts use the "Racing Kart" model
