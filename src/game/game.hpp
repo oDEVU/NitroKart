@@ -27,6 +27,10 @@ public:
   void run(float maxSeconds); // <= 0 = run until quit
   void shutdown();
 
+  // DEBUG ONLY (--dump-post): one-shot readback of the post-chain images
+  // (AO/depth/scene) to raw files ~1 s into the race. nullptr = off.
+  void setDumpPost(const char* dir) { dumpDir_ = dir; }
+
 private:
   enum : int { kMenu = 0, kRacing = 1, kPaused = 2, kResults = 3 };
 
@@ -55,6 +59,7 @@ private:
   float menuT_ = 0.f;
   float totalTime_ = 0.f;
   int frameCount_ = 0;
+  const char* dumpDir_ = nullptr; // DEBUG ONLY (--dump-post one-shot)
   float fpsAccum_ = 0.f; // seconds since last FPS print
 
   Vec3 camPos_{0, 6, -30};

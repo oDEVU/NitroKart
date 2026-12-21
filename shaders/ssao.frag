@@ -41,9 +41,14 @@ float linearDepth(float d) {
 }
 
 // Reconstruct the world position of a pixel from UV + depth, using the
-// camera basis (same ray construction as sky.frag).
+// camera basis. vUV comes from post.vert: y=0 at the screen TOP, y=1 at the
+// bottom (Vulkan clip -1 = top). The vertical NDC term must therefore be
+// FLIPPED relative to uv (screen-up = +1 ray) — the same flip sky.frag
+// applies. Without it the rays mirror vertically and the road half
+// reconstructs as points above the camera (garbage normals -> dark speckle
+// band across the middle of the screen).
 vec3 worldFromUV(vec2 uv, float d) {
-  vec2 ndc = uv * 2.0 - 1.0;
+  vec2 ndc = vec2(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0);
   vec3 rd = normalize(ubo.camFwd.xyz
                     + ubo.camRight.xyz * ndc.x * ubo.timePad.z
                     + ubo.camUp.xyz    * ndc.y * ubo.timePad.y);

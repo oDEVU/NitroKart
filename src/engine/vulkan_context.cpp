@@ -1310,6 +1310,155 @@ void VulkanContext::waitIdle() {
   vkDeviceWaitIdle(device_);
 }
 
+// --- DEBUG ONLY: read back post-chain images to raw files ------------------
+// Runs after the frame's submit (called from Game::renderScene with the
+// --dump-post flag). One-shot command buffer on a temporary pool:
+//   SHADER_READ -> TRANSFER_SRC barrier, vkCmdCopyImageToBuffer into
+//   host-visible staging, TRANSFER_WRITE -> HOST_READ barrier, submit,
+//   wait, memcpy to files. Not part of the normal render path.
+void VulkanContext::debugDumpPost(const char* dir) {
+  vkQueueWaitIdle(graphicsQ_);
+
+  const uint32_t w = extent_.width, h = extent_.height;
+  const uint32_t bw = std::max(1u, w / 2), bh = std::max(1u, h / 2);
+
+  // Staging buffers (host visible + coherent).
+  struct Stage { VkBuffer buf = VK_NULL_HANDLE; VkDeviceMemory mem = VK_NULL_HANDLE; };
+  Stage stages[3];
+  const VkDeviceSize sizes[3] = {(VkDeviceSize)bw * bh * 4, // AO (RGBA)
+                                 (VkDeviceSize)w * h * 4,   // depth (f32)
+                                 (VkDeviceSize)w * h * 4};  // scene (RGBA)
+  const VkImage imgs[3] = {aoImage_, depthImage_, offscreenImage_};
+  const VkImageAspectFlags aspects[3] = {VK_IMAGE_ASPECT_COLOR_BIT,
+                                         VK_IMAGE_ASPECT_DEPTH_BIT,
+                                         VK_IMAGE_ASPECT_COLOR_BIT};
+  bool ok = true;
+  for (int i = 0; i < 3 && ok; i++) {
+    if (imgs[i] == VK_NULL_HANDLE) { ok = false; break; }
+    VkBufferCreateInfo bc{};
+    bc.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
+    bc.size = sizes[i];
+    bc.usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+    if (vkCreateBuffer(device_, &bc, nullptr, &stages[i].buf) != VK_SUCCESS) { ok = false; break; }
+    VkMemoryRequirements req{};
+    vkGetBufferMemoryRequirements(device_, stages[i].buf, &req);
+    if (!allocMemory(req.size, req.memoryTypeBits,
+                     VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+                     &stages[i].mem)) { ok = false; break; }
+    if (vkBindBufferMemory(device_, stages[i].buf, stages[i].mem, 0) != VK_SUCCESS) { ok = false; break; }
+  }
+
+  VkCommandPool pool = VK_NULL_HANDLE;
+  VkCommandPoolCreateInfo pci{};
+  pci.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO;
+  pci.flags = VK_COMMAND_POOL_CREATE_TRANSIENT_BIT;
+  pci.queueFamilyIndex = gfxFamily_;
+  if (ok && vkCreateCommandPool(device_, &pci, nullptr, &pool) != VK_SUCCESS) ok = false;
+
+  VkCommandBuffer cb = VK_NULL_HANDLE;
+  if (ok) {
+    VkCommandBufferAllocateInfo ai{};
+    ai.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
+    ai.commandPool = pool;
+    ai.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+    ai.commandBufferCount = 1;
+    if (vkAllocateCommandBuffers(device_, &ai, &cb) != VK_SUCCESS) ok = false;
+  }
+
+  if (ok) {
+    VkCommandBufferBeginInfo bi{};
+    bi.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
+    bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+    if (vkBeginCommandBuffer(cb, &bi) != VK_SUCCESS) ok = false;
+  }
+
+  if (ok) {
+    for (int i = 0; i < 3; i++) {
+      // written as attachment/sample target last frame -> transfer source
+      VkImageMemoryBarrier to{};
+      to.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+      to.srcAccessMask = VK_ACCESS_SHADER_READ_BIT |
+                         VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT |
+                         VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+      to.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+      to.oldLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+      to.newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+      to.image = imgs[i];
+      to.subresourceRange = {aspects[i], 0, 1, 0, 1};
+      vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+                           VK_PIPELINE_STAGE_TRANSFER_BIT, 0,
+                           0, nullptr, 0, nullptr, 1, &to);
+      VkBufferImageCopy copy{};
+      copy.bufferOffset = 0;
+      copy.bufferRowLength = 0;
+      copy.bufferImageHeight = 0;
+      copy.imageSubresource = {aspects[i], 0, 0, 1};
+      copy.imageOffset = {0, 0, 0};
+      copy.imageExtent = {i == 0 ? bw : w, i == 0 ? bh : h, 1};
+      vkCmdCopyImageToBuffer(cb, imgs[i], VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                             stages[i].buf, 1, &copy);
+      // transfer read -> host read
+      VkImageMemoryBarrier host{};
+      host.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+      host.srcAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+      host.dstAccessMask = VK_ACCESS_HOST_READ_BIT;
+      host.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+      host.newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+      host.image = imgs[i];
+      host.subresourceRange = {aspects[i], 0, 1, 0, 1};
+      vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                           VK_PIPELINE_STAGE_HOST_BIT, 0,
+                           0, nullptr, 0, nullptr, 1, &host);
+    }
+    if (vkEndCommandBuffer(cb) != VK_SUCCESS) ok = false;
+  }
+
+  if (ok) {
+    VkSubmitInfo si{};
+    si.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
+    si.commandBufferCount = 1;
+    si.pCommandBuffers = &cb;
+    if (vkQueueSubmit(graphicsQ_, 1, &si, VK_NULL_HANDLE) != VK_SUCCESS) ok = false;
+    if (ok && vkQueueWaitIdle(graphicsQ_) != VK_SUCCESS) ok = false;
+  }
+
+  if (ok) {
+    // Write files: ao.rgba / depth.f32 / scene.rgba + meta.txt
+    const char* names[3] = {"ao.rgba", "depth.f32", "scene.rgba"};
+    void* mapped[3] = {nullptr, nullptr, nullptr};
+    for (int i = 0; i < 3; i++) {
+      if (vkMapMemory(device_, stages[i].mem, 0, sizes[i], 0, &mapped[i]) != VK_SUCCESS) { ok = false; break; }
+    }
+    if (ok) {
+      for (int i = 0; i < 3; i++) {
+        std::string path = std::string(dir) + "/" + names[i];
+        std::FILE* f = std::fopen(path.c_str(), "wb");
+        if (!f) { ok = false; break; }
+        std::size_t written = std::fwrite(mapped[i], 1, sizes[i], f);
+        std::fclose(f);
+        if (written != sizes[i]) { ok = false; break; }
+        vkUnmapMemory(device_, stages[i].mem);
+      }
+      std::string meta = std::string(dir) + "/meta.txt";
+      std::FILE* f = std::fopen(meta.c_str(), "wb");
+      if (f) {
+        std::fprintf(f, "full %ux%u half %ux%u surfaceFormat %d\n", w, h, bw, bh,
+                     (int)format_);
+        std::fclose(f);
+      }
+    }
+    std::printf("[dump] post-chain images -> %s (%s)\n", dir, ok ? "ok" : "FAILED");
+  }
+
+  if (cb != VK_NULL_HANDLE) vkFreeCommandBuffers(device_, pool, 1, &cb);
+  if (pool != VK_NULL_HANDLE) vkDestroyCommandPool(device_, pool, nullptr);
+  for (int i = 0; i < 3; i++) {
+    if (stages[i].buf != VK_NULL_HANDLE) vkDestroyBuffer(device_, stages[i].buf, nullptr);
+    if (stages[i].mem != VK_NULL_HANDLE) vkFreeMemory(device_, stages[i].mem, nullptr);
+    stages[i].buf = VK_NULL_HANDLE;
+  }
+}
+
 bool VulkanContext::resize(uint32_t w, uint32_t h, std::string* err) {
   winW_ = w;
   winH_ = h;

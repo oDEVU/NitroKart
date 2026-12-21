@@ -110,6 +110,13 @@ public:
   void present(uint32_t frame, uint32_t imageIndex);
   void waitIdle();
 
+  // DEBUG ONLY (--dump-post): read back the post-chain images (half-res AO,
+  // full-res depth, full-res scene colour) to raw files for offline analysis.
+  // Runs its own one-shot command buffer after the frame is submitted; not
+  // used in normal operation. Writes <dir>/ao.rgba, <dir>/depth.f32,
+  // <dir>/scene.rgba and <dir>/meta.txt (dims + format).
+  void debugDumpPost(const char* dir);
+
   VkCommandBuffer commandBuffer(uint32_t frame) const { return cmdBuffs_[frame]; }
 
   // Resources

@@ -40,6 +40,8 @@ public:
   void destroyMesh(Mesh& mesh);
 
   uint32_t imageCount() const { return ctx_.imageCount(); }
+  // DEBUG ONLY (--dump-post): read back AO/depth/scene images to raw files.
+  void debugDumpPost(const char* dir) { ctx_.debugDumpPost(dir); }
   VkExtent2D extent() const { return ctx_.extent(); }
   void setClearColor(Vec4 c);
   VulkanContext& ctx() { return ctx_; }

@@ -221,6 +221,8 @@ int main(int argc, char** argv) {
   bool validation = false;
   bool selftest = false;
   bool autoDrive = false;
+  bool dumpPost = false;
+  const char* dumpDir = "/tmp/opencode/dump";
   float maxSeconds = 0.f;
   uint64_t seed = 0x1234;
 
@@ -233,6 +235,8 @@ int main(int argc, char** argv) {
     else if (a == "--width" && i + 1 < argc) width = uint32_t(std::atoi(argv[++i]));
     else if (a == "--height" && i + 1 < argc) height = uint32_t(std::atoi(argv[++i]));
     else if (a == "--seed" && i + 1 < argc) seed = std::strtoull(argv[++i], nullptr, 10);
+    else if (a == "--dump-post") dumpPost = true; // DEBUG: raw AO/depth/scene readback
+    else if (a == "--dump-dir" && i + 1 < argc) dumpDir = argv[++i];
     else {
       std::fprintf(stderr, "unknown flag: %s\n", argv[i]);
       return 2;
@@ -267,6 +271,7 @@ int main(int argc, char** argv) {
   }
   std::printf("[nitro-kart] initialized (%ux%u, %s drive)\n", width, height,
               autoDrive ? "auto" : "manual");
+  if (dumpPost) game.setDumpPost(dumpDir);
 
   game.run(maxSeconds);
   game.shutdown();

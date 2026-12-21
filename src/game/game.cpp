@@ -286,6 +286,13 @@ void Game::renderScene() {
   // composite pass, and ends it — so endFrame just submits.
   renderer_.runPost(hud_.quads);
   renderer_.endFrame(renderer_.currentFrame(), imageIndex);
+
+  // DEBUG ONLY (--dump-post): one-shot readback of the post-chain images
+  // ~2.5 s into the race (camera settled, karts mid-track).
+  if (dumpDir_ && state_ == kRacing && totalTime_ > 2.5f) {
+    renderer_.debugDumpPost(dumpDir_);
+    dumpDir_ = nullptr;
+  }
 }
 
 // --------------------------------------------------------------------------
