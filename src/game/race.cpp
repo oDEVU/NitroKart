@@ -36,7 +36,7 @@ void Race::reset() {
       {0.22f, 0.72f, 0.34f, 1.f}, // BLITZ: vivid green
       {0.95f, 0.72f, 0.22f, 1.f}, // VOLT: vivid amber
   };
-  const float skills[4] = {1.00f, 0.96f, 0.92f, 0.88f};
+  const float skills[4] = {1.00f, 0.98f, 0.96f, 0.94f};
 
   for (int i = 0; i < kKarts; i++) {
     karts[i].id = i;

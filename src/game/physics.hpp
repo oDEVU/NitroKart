@@ -66,12 +66,13 @@ struct Tuning {
   float driftBite = 1.3f;     // yaw-rate multiplier while drifting
   float maxSlipFrac = 0.45;   // spin guard: |lat| <= frac*|long| + 1 (m/s)
   // Tire scrub while steering: cornering bleeds speed proportional to steer
-  // input and speed (quadratic ramp to full by 25 m/s). At full steer near
-  // top speed the scrub OUTWEIGHS engine accel (16), so flat-out-ing a
-  // corner bleeds speed and the player must brake or drift into turns.
-  // Drifting keeps bite (the slide is the point): scrub is cut while
-  // drifting, making drift the fast cornering tool.
-  float steerScrub = 20.f;    // m/s^2 at full steer, top speed
+  // input and speed (quadratic ramp to full by 16 m/s — biting at ORDINARY
+  // corner speeds, not just top speed; playtest: "steering scrub not
+  // working"). At full steer >= 16 m/s the scrub OUTWEIGHS engine accel
+  // (16), so flat-out-ing a corner bleeds speed and the player must brake
+  // or drift into turns. Drifting keeps bite (the slide is the point):
+  // scrub is cut while drifting, making drift the fast cornering tool.
+  float steerScrub = 22.f;    // m/s^2 at full steer, >= 16 m/s
   float driftScrubCut = 0.55f; // scrub * (1 - cut) while drifting
   // --- collisions ---
   // Near-elastic bounce: "racing games are about speed" — karts rebound off
@@ -135,7 +136,7 @@ inline void stepVehicle(RigidState& s, const Forces& f, const Tuning& t,
   }
   // Tire scrub while steering (see Tuning::steerScrub): cornering costs
   // speed so braking/drift matter; cut while drifting.
-  float speedFrac = std::clamp(std::fabs(vLong) / 25.f, 0.f, 1.f);
+  float speedFrac = std::clamp(std::fabs(vLong) / 16.f, 0.f, 1.f);
   aLong -= t.steerScrub * std::fabs(f.steer) * speedFrac * speedFrac *
             (f.drifting ? (1.f - t.driftScrubCut) : 1.f);
 

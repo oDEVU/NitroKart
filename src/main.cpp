@@ -322,8 +322,8 @@ int runSelftest(uint64_t seed) {
 
     // (5) Tire scrub makes braking matter (playtest-3: "I never need to
     // brake"): at top speed, throttle + full steer must LOSE speed — the
-    // scrub (20 m/s^2) outweighs engine accel (16) — so flat-out cornering
-    // is not free; brake or drift into turns.
+    // scrub (22 m/s^2, full by 16 m/s) outweighs engine accel (16) — so
+    // flat-out cornering is not free; brake or drift into turns.
     {
       RigidState s;
       s.vel = Vec3{40.f, 0.f, 0.f};
@@ -358,12 +358,39 @@ int runSelftest(uint64_t seed) {
       }
     }
 
+    // (7) Rubber band is real (playtest: "AI too slow, I win almost no
+    // pressure" — docs/INSPIRATION.md §1): a kart far behind the player
+    // must have its skill pulled UP toward the player's pace (NFS-style
+    // catch-up, ±30% saturating at 120 m of gap), and a kart ahead must be
+    // eased OFF. Both directions, bounded.
+    {
+      Kart g;
+      g.reset(tr, 0.f, 0.f);
+      AIController rb;
+      rb.reset(1.f, 12345u);
+      g.progress = 0.f;
+      rb.update(g, tr, 0.f, 200.f, 3); // player 200 m ahead -> claw back
+      if (!(g.skill > 1.25f)) {
+        std::printf("[selftest] FAIL: rubber band inactive (skill %.2f)\n",
+                    g.skill);
+        return 1;
+      }
+      g.progress = 200.f;
+      rb.update(g, tr, 0.f, 0.f, 3); // player 200 m behind -> ease off
+      if (!(g.skill < 0.75f)) {
+        std::printf("[selftest] FAIL: rubber band one-way (skill %.2f)\n",
+                    g.skill);
+        return 1;
+      }
+    }
+
     std::printf("[selftest] physics core: accel+cap, emergent drift slide, "
-                "grip, impulse momentum, steer scrub, bounce quality OK\n");
+                "grip, impulse momentum, steer scrub, bounce quality, "
+                "rubber band OK\n");
   }
 
   const char* names[4] = {"A1", "A2", "A3", "A4"};
-  const float skills[4] = {0.96f, 0.92f, 0.88f, 0.84f};
+  const float skills[4] = {0.98f, 0.96f, 0.94f, 0.92f};
   const float lats[4] = {-4.5f, -1.5f, 1.5f, 4.5f};
 
   Kart karts[4];

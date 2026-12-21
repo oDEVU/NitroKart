@@ -24,11 +24,14 @@ void AIController::update(Kart& k, const Track& tr, float raceTime,
     return;
   }
 
-  // Rubber band: drift skill toward the player's pace (playtest-3: "AI cars
-  // are slow" — the old ±10% band was too timid). ±20% now: karts well
-  // behind the player speed up, karts ahead ease off, bounded.
+  // NFS-style rubber band (docs/INSPIRATION.md §1, playtest: "AI too slow,
+  // I win with almost no pressure" — the old ±20%/220 m band was invisible
+  // inside a single lap). React within ~120 m of gap at ±30%: skill scales
+  // BOTH top speed (kart.cpp) and acceleration, so a trailing kart claws
+  // back within a lap and a leading kart eases off — finishes stay close.
+  // Bounded and physics-honest: no teleports, karts still race like cars.
   float gap = playerProgress - k.progress; // > 0: player ahead
-  float rubber = std::clamp(gap / 220.f, -1.f, 1.f) * 0.20f;
+  float rubber = std::clamp(gap / 120.f, -1.f, 1.f) * 0.30f;
   k.skill = baseSkill * (1.f + rubber);
 
   // Lookahead target on the centerline, with a mild lateral wander so

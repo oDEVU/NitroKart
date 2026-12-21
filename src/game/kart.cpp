@@ -84,7 +84,10 @@ void Kart::update(float dt, const Track& track, float raceTime, int targetLaps) 
 
   // --- physics tick: forces -> velocity vector -> position ---
   physics::Tuning tune;
-  tune.accelF = accel;
+  // Skill scales acceleration too, not just the top-speed cap: the AI's
+  // rubber band (ai.cpp) then tunes BOTH speed and accel like classic NFS
+  // catch-up logic (docs/INSPIRATION.md §1). Player skill = 1.0 -> no-op.
+  tune.accelF = accel * skill;
   tune.brakeF = brakeDecel;
   tune.steerRate = steerRate;
   physics::Forces f;
